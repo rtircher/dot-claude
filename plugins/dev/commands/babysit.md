@@ -1,7 +1,7 @@
 ---
 description: Shepherd my open PRs until merge-ready (address review comments, rebase, chase CI); loops by default, `once` for a single pass
 disable-model-invocation: true
-allowed-tools: Bash(gh pr list:*), Bash(gh pr view:*), Bash(gh pr diff:*), Bash(gh pr checks:*), Bash(gh pr review:*), Bash(gh api:*), Bash(git fetch:*), Bash(git rev-parse:*), Bash(git status:*), Bash(git log:*), Bash(git diff:*), Bash(git push:*), Bash(jj root:*), Bash(bash ${CLAUDE_PLUGIN_ROOT}/skills/pr-comments/scripts/unresolved-threads.sh:*), Skill, Read, Edit, Write, Grep, Glob
+allowed-tools: Bash(gh search prs:*), Bash(gh repo view:*), Bash(printenv DOT_CLAUDE_BABYSIT_REPOS), Bash(gh pr view:*), Bash(gh pr diff:*), Bash(gh pr checks:*), Bash(gh pr review:*), Bash(gh api:*), Bash(git fetch:*), Bash(git rev-parse:*), Bash(git status:*), Bash(git log:*), Bash(git diff:*), Bash(git push:*), Bash(jj root:*), Bash(bash ${CLAUDE_PLUGIN_ROOT}/skills/pr-comments/scripts/unresolved-threads.sh:*), Skill, Read, Edit, Write, Grep, Glob
 ---
 
 Keep my open PRs moving toward merge: address new review comments, rebase what has
@@ -10,10 +10,27 @@ overriding design rule is that a pass with nothing to do is a harmless no-op.
 
 Arguments, in any order, all optional:
 
-- a **PR number** scopes every pass to that PR; without one, a pass sweeps every open
-  PR you authored.
+- a **PR number or URL** scopes every pass to that PR (a bare number means the current
+  directory's repo); without one, a pass sweeps every open PR you authored in the
+  configured repos (below).
 - an **interval** (`10m`, `1h`) overrides the default of `15m` between passes.
 - **`once`** runs a single pass and stops.
+
+## Repos to watch
+
+The repo list is yours, not this plugin's: set `DOT_CLAUDE_BABYSIT_REPOS` in the `env`
+block of your Claude Code `settings.json` to a JSON object mapping each repo to its
+local clone, or to `null` for a repo you want watched but not edited:
+
+```json
+"DOT_CLAUDE_BABYSIT_REPOS": "{\"acme/app\": \"~/src/app\", \"acme/infra\": null}"
+```
+
+Read it with `printenv DOT_CLAUDE_BABYSIT_REPOS`. Unset, the list is the current
+checkout's repo alone (`gh repo view --json nameWithOwner -q .nameWithOwner`), with
+the checkout as its clone. If that also fails (not in a GitHub repo), stop: say that
+`DOT_CLAUDE_BABYSIT_REPOS` is unset and the current directory is not a GitHub repo,
+and do not start the loop.
 
 ## Looping (default)
 
@@ -63,19 +80,32 @@ Track progress with TodoWrite when a PR needs more than a trivial touch.
 ### 1. Enumerate candidates
 
 `gh fetch` is not needed first; start from the PR list. Use
-`gh pr list --author @me --state open` (or just the PR number from the argument).
-For each, pull state with the read-only `gh` views you need: `gh pr view <n>
---json number,title,headRefName,baseRefName,mergeable,reviewDecision,statusCheckRollup`,
-`gh pr checks <n>`, `gh pr diff <n>`. Do not guess a PR's state; observe it.
+`gh search prs --author=@me --state=open --limit=100 --json repository,number,title,url`,
+with one `--repo=<owner>/<repo>` per repo in the list (or just the PR from the
+argument), not `gh pr list`, which sees only the current directory's repo. Key every PR by `<owner>/<repo>#<n>` from `repository.nameWithOwner`
+and pass `-R <owner>/<repo>` to every `gh pr` call on it, even one in the current
+repo. Pull state with the read-only views you need: `gh pr view <n> -R <owner>/<repo>
+--json number,title,headRefName,baseRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup`,
+`gh pr checks <n> -R <owner>/<repo>`, `gh pr diff <n> -R <owner>/<repo>`. Do not
+guess a PR's state; observe it.
 
 Unresolved review threads are not a `gh pr view` field. Read them with
 `bash "${CLAUDE_PLUGIN_ROOT}/skills/pr-comments/scripts/unresolved-threads.sh" [<n>|<url>]`
 (the `pr-comments` skill's script, in this plugin): one row per thread with the
 thread `id` that resolving needs. With no argument it covers your open PRs in
-every repo; a bare number uses the current directory's repo.
+every repo, so call it once per enumerated PR with its `url` instead.
 
-Detect a jj repo once per pass: `jj root` succeeds and `git rev-parse --show-toplevel` fails or prints the same path; a git worktree nested in a jj repo prints its own path, so it is plain git; it changes how threads and
-rebases are handled below.
+Detect the current checkout once per pass. Its repo is
+`gh repo view --json nameWithOwner -q .nameWithOwner`; a PR whose repo differs is
+**remote** (below). It is a jj repo when `jj root` succeeds and `git rev-parse --show-toplevel` fails or prints the same path; a git worktree nested in a jj repo prints its own path, so it is plain git. That changes how threads and
+rebases are handled below, for PRs in this repo only.
+
+A **remote** PR still gets every read, and thread replies and resolves (they go
+through the API). Anything that edits its code (a thread fix, a CI fix, a rebase)
+needs that repo's own checkout: work there only when `DOT_CLAUDE_BABYSIT_REPOS` maps
+the repo to a clone, and follow that clone's instructions (its `AGENTS.md` /
+`CLAUDE.md`), not this one's. With no clone, report the PR with its signal and what
+it needs instead of acting.
 
 In a cloud session where `gh` is absent, use the GitHub MCP tools for the same reads
 and writes (`pull_request_read`, `get_job_logs`, `add_reply_to_pull_request_comment`,
@@ -92,9 +122,11 @@ Work a PR only when it shows one of these. Otherwise leave it untouched.
   ping, not a guess. In a jj repo, hand the fixing to the `pr-comments` skill (jj repos block `git switch`, so branch handling belongs to it).
 - **Behind base / merge conflict.** Act only on a conflict, or when the base's
   branch protection requires an up-to-date branch (merge state `BEHIND`); merely
-  trailing the base is not a signal. In a jj repo, delegate the rebase to the
-  `restack` skill when it exists, which rebases, resolves, tests and pushes. In a
-  plain git repo this command holds no `git rebase` permission: report the PR as
+  trailing the base is not a signal. For a PR in the current jj repo, delegate the
+  rebase to the `restack` skill when it exists, which rebases, resolves, tests and
+  pushes; `restack` acts only on the repo it runs from, so never hand it a remote PR.
+  A remote PR follows its own repo's rebase instructions in its known clone, or is
+  reported as needing a rebase. In a plain git repo this command holds no `git rebase` permission: report the PR as
   needing a rebase onto `origin/<baseRefName>` (from `gh pr view --json baseRefName`;
   a stacked PR targets its parent branch, not the trunk) and let the user run it.
   Resolve only *mechanical* conflicts; a semantic conflict is a ping. Pushing a rebase
