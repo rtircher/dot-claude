@@ -58,6 +58,19 @@ class ViewsTest(unittest.TestCase):
                 and ("one" in l)]
         self.assertEqual(rows, ["  Open one: 1/2", "  Empty one: 0/0"])
 
+    def test_main_quest_with_only_done_or_dropped_quests_is_finished(self):
+        goals = [Goal("g1", "Retired one", 1, []), Goal("g2", "Wrapped one", 2, []),
+                 Goal("g3", "Open one", 3, []), Goal("g4", "Empty one", 4, [])]
+        b = qlog(tk("a", goal="g1", status="dropped"), tk("b", goal="g1", status="dropped"),
+                 tk("c", goal="g2", status="done"), tk("d", goal="g2", status="dropped"),
+                 tk("e", goal="g3", status="dropped"), tk("f", goal="g3"), goals=goals)
+        s = self.summ(b)
+        self.assertEqual([(g["id"], g["finished"], g["retired"]) for g in s["goals"]],
+                         [("g1", True, True), ("g2", True, False), ("g3", False, False),
+                          ("g4", False, False)])
+        rows = [l for l in views.render_text(s).splitlines() if " one: " in l]
+        self.assertEqual(rows, ["  Open one: 0/1", "  Empty one: 0/0"])
+
     def test_next_skips_blocked_and_owned(self):
         b = qlog(
             tk("a", status="done"),

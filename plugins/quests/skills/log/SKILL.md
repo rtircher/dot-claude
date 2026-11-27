@@ -40,6 +40,7 @@ When the user ranks work ("make X the top priority", "do X before Y", "push X do
 - A quest within its main quest: `quest move <id> --top|--bottom|--up|--down|--before <id>|--after <id>`.
 - A main quest among main quests: `quest main move <id> ...` with the same flags.
 - `--before` and `--after` need two quests in the same main quest. If they are in different ones, tell the user instead of moving.
+- A quest to another main quest, when the user asks: `quest move <id> --main <g-id>`. Its sub-quests come along.
 - Find ids with `quest log` or `quest show`. Do not move anything on inference.
 
 ## Questions

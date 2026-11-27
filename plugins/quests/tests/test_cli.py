@@ -307,6 +307,14 @@ class CliTest(unittest.TestCase):
         lines = self.run_cli("main", "list")[1].splitlines()
         self.assertEqual([l.endswith("(finished)") for l in lines], [True, False])
 
+    def test_main_list_marks_main_quests_with_only_dropped_quests_retired(self):
+        self.init_same()
+        gid = json.loads(self.run_cli("main", "add", "Old NAS", "--json")[1])["id"]
+        (tid,) = self.add_ids("Replace disk", main=gid)
+        self.run_cli("status", tid, "dropped")
+        self.assertEqual(self.run_cli("main", "list")[1].strip(), f"{gid}  Old NAS: 0/0 (retired)")
+        self.assertNotIn("Old NAS", self.run_cli("log")[1])
+
     def test_retitle_quest_and_main_quest(self):
         self.init_same()
         gid = json.loads(self.run_cli("main", "add", "Old goal", "--json")[1])["id"]
@@ -484,6 +492,36 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.run_cli("move", a, "--top", "--bottom")[0], 1)
         code, out, _ = self.run_cli("main", "move", "g-nope", "--top")
         self.assertEqual((code, out.strip()), (2, "quest: no such main quest: g-nope"))
+
+    def test_move_to_another_main_quest_takes_sub_quests_along(self):
+        self.init_same()
+        g1, g2 = (json.loads(self.run_cli("main", "add", t, "--json")[1])["id"] for t in ("Old box", "New box"))
+        a, other = self.add_ids("Set up backups", "Stays put", main=g1)
+        sub = json.loads(self.run_cli("add", "Pick a target", "--parent", a, "--json")[1])["id"]
+        grand = json.loads(self.run_cli("add", "Price disks", "--parent", sub, "--json")[1])["id"]
+        code, out, err = self.run_cli("move", a, "--main", g2, "--json")
+        self.assertEqual((code, json.loads(out)), (0, {"id": a, "main": g2, "moved": [a, sub, grand],
+                                                      "synced": True}), err)
+        goal_of = lambda tid: json.loads(self.run_cli("show", tid, "--json")[1])["goal"]
+        self.assertEqual([goal_of(t) for t in (a, sub, grand, other)], [g2, g2, g2, g1])
+        out = self.run_cli("move", sub, "--main", g1)[1]
+        self.assertEqual(out.strip(), f"Moved {sub} and 1 sub-quest to Old box")
+        out = self.run_cli("move", a, "--main", g2)[1]  # a is already there; only its sub-quests move
+        self.assertEqual(out.strip(), f"Moved 2 sub-quests of {a} to New box")
+        code, out, _ = self.run_cli("move", sub, "--main", g2, "--json")
+        self.assertEqual(json.loads(out), {"id": sub, "main": g2, "moved": [], "synced": True})
+        self.assertEqual(self.run_cli("move", grand, "--main", g2)[1].strip(), f"{grand} is already in New box")
+
+    def test_move_to_another_main_quest_errors(self):
+        self.init_same()
+        gid = json.loads(self.run_cli("main", "add", "Goal", "--json")[1])["id"]
+        (a,) = self.add_ids("Task a", main=gid)
+        code, out, _ = self.run_cli("move", a, "--main", "g-nope")
+        self.assertEqual((code, out.strip()), (2, "quest: no such main quest: g-nope"))
+        code, out, _ = self.run_cli("move", "t-nope", "--main", gid)
+        self.assertEqual((code, out.strip()), (2, "quest: no such quest: t-nope"))
+        self.assertEqual(self.run_cli("move", a, "--main", gid, "--top")[0], 1)
+        self.assertEqual(self.run_cli("main", "move", gid, "--main", gid)[0], 1)
 
     def test_main_move(self):
         self.init_same()

@@ -40,6 +40,12 @@ class RenderHtmlTest(unittest.TestCase):
         self.assertIn("Shipped goal", out[out.index("<h2>All main quests</h2>"):])
         self.assertNotIn("<summary>Finished", page(tk("b", goal="g2"), goals=goals))
 
+    def test_html_collapses_retired_main_quests_with_finished_ones(self):
+        goals = [Goal("g1", "Retired goal", 1, []), Goal("g2", "Open goal", 2, [])]
+        out = page(tk("a", goal="g1", status="dropped"), tk("b", goal="g2"), goals=goals)
+        overview = out[out.index("<h2>Main quests</h2>"):out.index("<h2>All main quests</h2>")]
+        self.assertLess(overview.index("<summary>Finished (1)</summary>"), overview.index("Retired goal"))
+
     def test_html_lists_tickets_in_rank_order(self):
         out = page(tk("a", title="First made", created="2026-10-18T09:00:00Z"),
                    tk("b", title="Ranked top", created="2026-10-18T10:00:00Z", rank=1000))

@@ -94,10 +94,13 @@ def summary(qlog, sessions, now, current_session, synced, next_limit=5) -> dict:
     goals_sorted = sorted(qlog.goals.values(), key=lambda g: (g.order, g.id))
     goals = []
     for g in goals_sorted:
-        ts = [t for t in qlog.tickets.values() if t.goal == g.id and t.status != "dropped"]
+        mine = [t for t in qlog.tickets.values() if t.goal == g.id]
+        ts = [t for t in mine if t.status != "dropped"]
         done = sum(1 for t in ts if t.status == "done")
-        goals.append({"id": g.id, "title": g.title,
-                      "done": done, "total": len(ts), "finished": bool(ts) and done == len(ts)})
+        # Finished: has quests and none left open. Retired: finished with every quest dropped.
+        finished = bool(mine) and done == len(ts)
+        goals.append({"id": g.id, "title": g.title, "done": done, "total": len(ts),
+                      "finished": finished, "retired": finished and not ts})
 
     by_session: dict[str, list[Ticket]] = {}
     for t in qlog.tickets.values():

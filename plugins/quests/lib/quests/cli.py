@@ -34,13 +34,15 @@ def _common() -> argparse.ArgumentParser:
     return p
 
 
-def _move_flags(p: argparse.ArgumentParser) -> None:
+def _move_flags(p: argparse.ArgumentParser, to_main: bool = False) -> None:
     p.add_argument("id")
     g = p.add_mutually_exclusive_group(required=True)
     for name in ("top", "bottom", "up", "down"):
         g.add_argument(f"--{name}", action="store_const", const=name, dest="to")
     for name in ("before", "after"):
         g.add_argument(f"--{name}", metavar="ID", dest=name)
+    if to_main:
+        g.add_argument("--main", metavar="G-ID", dest="main")
 
 
 def _retitle_args(p: argparse.ArgumentParser) -> None:
@@ -86,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     _move_flags(gs.add_parser("move", parents=[c]))
     _retitle_args(gs.add_parser("retitle", parents=[c]))
     _retitle_args(sub.add_parser("retitle", parents=[c]))
-    _move_flags(sub.add_parser("move", parents=[c]))
+    _move_flags(sub.add_parser("move", parents=[c]), to_main=True)
     sub.add_parser("html", parents=[c]).add_argument("--out")
     sub.add_parser("migrate", parents=[c])
     return p
@@ -383,8 +385,10 @@ def _move_to(a) -> str | dict:
 
 
 def _cmd_move(ctx: _Ctx) -> int:
-    """Reorder a quest within its main quest, or (with `main move`) a main quest."""
+    """Reorder a quest within its main quest, or (with `main move`) a main quest; --main hands off."""
     a = ctx.args
+    if getattr(a, "main", None):
+        return _cmd_move_to_main(ctx)
     qlog, _ = ctx.load()
     goal = _is_goal_cmd(ctx, qlog, a.id, a.before or a.after)
     op = ctx.op("move_goal" if goal else "move_ticket", id=a.id, to=_move_to(a))
@@ -415,6 +419,41 @@ def _cmd_move(ctx: _Ctx) -> int:
     return code
 
 
+def _subtree(qlog, tid: str) -> list[str]:
+    """tid and every quest below it through parent links, parents first, siblings in rank order."""
+    out, seen = [tid], {tid}
+    for cur in out:
+        for t in sorted(qlog.tickets.values(), key=store.ticket_key):
+            if t.parent == cur and t.id not in seen:
+                seen.add(t.id)
+                out.append(t.id)
+    return out
+
+
+def _cmd_move_to_main(ctx: _Ctx) -> int:
+    """Move a quest and its sub-quests to another main quest; re-running finishes a partial move."""
+    a = ctx.args
+    qlog, _ = ctx.load()
+    _is_goal_cmd(ctx, qlog, a.id)
+    if a.main not in qlog.goals:
+        raise _Fail(f"no such main quest: {a.main}", 2)
+    moved = [tid for tid in _subtree(qlog, a.id) if qlog.tickets[tid].goal != a.main]
+    for tid in moved:
+        ctx.submit(ctx.op("set_goal", id=tid, goal=a.main))
+    title = qlog.goals[a.main].title
+    subs = len(moved) - (a.id in moved)
+    subs_text = f"{subs} sub-quest{'s' if subs != 1 else ''}"
+    if not moved:
+        text = f"{a.id} is already in {title}"
+    elif a.id not in moved:
+        text = f"Moved {subs_text} of {a.id} to {title}"
+    else:
+        text = f"Moved {a.id}{' and ' + subs_text if subs else ''} to {title}"
+    ctx.emit({"id": a.id, "main": a.main, "moved": moved, "synced": ctx.synced}, text)
+    ctx.tail()
+    return 0
+
+
 def _cmd_retitle(ctx: _Ctx) -> int:
     """Rename a quest, or (with `main retitle`) a main quest."""
     a = ctx.args
@@ -441,7 +480,8 @@ def _cmd_main(ctx: _Ctx) -> int:
             return _not_fetched(ctx)
         goals = ctx.summary(qlog)["goals"]
         ctx.emit(goals, "\n".join(f"{g['id']}  {g['title']}: {g['done']}/{g['total']}"
-                                  + (" (finished)" if g["finished"] else "")
+                                  + (" (retired)" if g["retired"] else
+                                     " (finished)" if g["finished"] else "")
                                   for g in goals) or "No main quests.")
         return 0
     qlog = ctx.load_local()

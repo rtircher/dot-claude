@@ -63,7 +63,7 @@ All commands accept `--json` and `--session <id>`. Session id falls back to `$QU
 | --- | --- |
 | `quest init --mode same\|external [--url URL]` | Create or adopt the quest log |
 | `quest migrate` | Carry a log made under the plugin's earlier name over to the quests branch |
-| `quest log [--next-limit N]` | Main quests, in-progress work, next up, stale claims |
+| `quest log [--next-limit N]` | Main quests, in-progress work, next up, stale claims. Hides finished main quests: ones with quests, all done or dropped (`quest main list` marks them `(finished)`, or `(retired)` when all dropped) |
 | `quest next` | The next ready quest |
 | `quest show <id>` | One quest with its log |
 | `quest add <title> [--main G] [--parent ID] [--link L]` | Create a quest |
@@ -76,6 +76,7 @@ All commands accept `--json` and `--session <id>`. Session id falls back to `$QU
 | `quest link <id> <link>` | Attach a doc or URL |
 | `quest main add <title> [--link L]` / `quest main list` | Manage main quests |
 | `quest move <id> --top\|--bottom\|--up\|--down\|--before ID\|--after ID` | Reorder a quest within its main quest |
+| `quest move <id> --main <g-id>` | Move a quest and its sub-quests to another main quest |
 | `quest main move <id> (same flags)` | Reorder a main quest |
 | `quest retitle <id> <title>` / `quest main retitle <id> <title>` | Rename a quest or a main quest |
 | `quest sync` | Fetch and push now |
