@@ -134,9 +134,14 @@ Work a PR only when it shows one of these. Otherwise leave it untouched.
   force form (such as a lease pinned to the remote tip you just read); use only that.
 - **Red CI.** Read the failing job's logs and diagnose (the repo's instructions may
   name a log-fetch tool for its CI; use it). Fix only clear, in-scope
-  failures (lint, formatting, an obvious bug, an import). A genuinely flaky check may
-  be re-run once. A real design failure, or one still red after two fix attempts, is
-  a ping per the contract.
+  failures (lint, formatting, an obvious bug, an import). Re-run a failure that is
+  infra, not the PR, without asking: a stage or pipeline timeout, a node or cluster
+  hiccup, or a known flake, with no failing test and nothing in the diff tied to it.
+  Trigger the re-run through the CI's own API or UI (the repo's instructions name
+  how), once per failure, and report each one in the delta. A second red build on the
+  same PR is investigated, not re-run. Never skip, override or mark a check passed.
+  A real design failure, or one still red after two fix attempts, is a ping per the
+  contract.
 - **Approved, green, mergeable.** Do **not** merge — merges are gated on explicit
   approval. Report the PR as ready to merge and stop there.
 
