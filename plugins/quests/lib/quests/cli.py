@@ -10,7 +10,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import asks, inbox, locate, migrate, ops, render_html, setup, store, sync, views
+from quests import asks, encumbrance, inbox, locate, migrate, ops, render_html, setup, store, sync, views
 from quests.locate import QuestsRef
 
 NO_QUESTS = "No quest log for this repo. Run: quest init --mode same|external [--url URL]"
@@ -131,6 +131,12 @@ def _parser() -> argparse.ArgumentParser:
                         "(default: the one ask open in your local view; refused when that view shows none)")
     s = sub.add_parser("inbox", parents=[c])
     s.add_argument("--sync", action="store_true", dest="sync_first")
+    e = sub.add_parser("encumbrance", parents=[c]).add_subparsers(dest="enc_cmd", required=True, parser_class=_Parser)
+    e.add_parser("status", parents=[c])
+    s = e.add_parser("enable", parents=[c])
+    s.add_argument("--cap", type=int)
+    s.add_argument("--default-log", metavar="KEY")
+    e.add_parser("disable", parents=[c])
     sub.add_parser("html", parents=[c]).add_argument("--out")
     sub.add_parser("migrate", parents=[c])
     return p
@@ -607,6 +613,43 @@ def _cmd_inbox(ctx: _Ctx) -> int:
     return 0
 
 
+def _unknown_key(e: locate.UnknownKey) -> int:
+    if e.matches:
+        print(f"quest: ambiguous repo key: {e.name}; matches: {', '.join(e.matches)}")
+    else:
+        print(f"quest: unknown repo key: {e.name}; configured: {', '.join(e.keys) or 'none'}")
+    return 2
+
+
+def _cmd_encumbrance(ctx: _Ctx) -> int:
+    cur = encumbrance.load_settings()
+    if ctx.args.enc_cmd == "enable":
+        cap, log = ctx.args.cap, ctx.args.default_log
+        if cap is not None and cap < 1:
+            raise _Usage("--cap must be at least 1")
+        if log is not None:
+            try:
+                locate.resolve_key(log)
+            except locate.UnknownKey as e:
+                return _unknown_key(e)
+        cur = encumbrance.Settings(True, cap if cap is not None else cur.cap, log if log is not None else cur.default_log)
+        encumbrance.save_settings(cur)
+        encumbrance.touch_alive()
+    elif ctx.args.enc_cmd == "disable":
+        cur.enabled = False
+        encumbrance.save_settings(cur)
+    sessions = encumbrance.open_sessions(datetime.now(timezone.utc))
+    try:
+        default_key = locate.resolve_key(cur.default_log).key if cur.default_log else None
+    except locate.UnknownKey:
+        default_key = None
+    state = {"enabled": cur.enabled, "cap": cur.cap, "open": len(sessions), "sessions": sessions,
+             "default_log": cur.default_log, "default_key": default_key}
+    ctx.emit(state, f"Encumbrance: {'on' if cur.enabled else 'off'}, {len(sessions)}/{cur.cap} open, "
+                    f"default log {default_key or cur.default_log or '-'}")
+    return 0
+
+
 def _cmd_move(ctx: _Ctx) -> int:
     """Reorder a quest within its main quest, or (with `main move`) a main quest; --main hands off."""
     a = ctx.args
@@ -740,15 +783,13 @@ def _run(argv: list[str], cwd: Path) -> int:
         return _cmd_migrate(ctx)
     if args.cmd == "inbox":
         return _cmd_inbox(ctx)
+    if args.cmd == "encumbrance":
+        return _cmd_encumbrance(ctx)
     if args.repo is not None:
         try:
             ctx.ref = locate.resolve_key(args.repo)
         except locate.UnknownKey as e:
-            if e.matches:
-                print(f"quest: ambiguous repo key: {e.name}; matches: {', '.join(e.matches)}")
-            else:
-                print(f"quest: unknown repo key: {e.name}; configured: {', '.join(e.keys) or 'none'}")
-            return 2
+            return _unknown_key(e)
         return _COMMANDS[args.cmd](ctx)
     if args.cmd == "sync":
         key = locate.repo_key(cwd)

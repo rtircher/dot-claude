@@ -1413,6 +1413,37 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("--repo does not apply to inbox", err)
 
+    def encumbrance(self, *args, cwd=None):
+        return self.run_cli("encumbrance", *args, cwd=cwd or self.tmp)
+
+    def test_encumbrance_enable_status_disable(self):
+        code, out, _ = self.encumbrance("status")
+        self.assertEqual((code, out.strip()), (0, "Encumbrance: off, 0/3 open, default log -"))
+        self.assertEqual(self.encumbrance("enable", "--cap", "5")[0], 0)
+        self.assertTrue((self.state / "encumbrance.alive").exists())
+        self.assertIn("Encumbrance: on, 0/5 open", self.encumbrance("status")[1])
+        self.assertEqual(self.encumbrance("disable")[0], 0)
+        self.assertIn("Encumbrance: off", self.encumbrance("status")[1])
+
+    def test_status_json_shape(self):
+        self.init_same()
+        key = locate.repo_key(self.repo)
+        self.encumbrance("enable", "--default-log", locate.alias(key))
+        code, out, _ = self.encumbrance("status", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"enabled": True, "cap": 3, "open": 0, "sessions": [],
+                                           "default_log": locate.alias(key), "default_key": key})
+
+    def test_enable_rejects_unknown_default_log(self):
+        self.init_same()
+        code, out, _ = self.encumbrance("enable", "--default-log", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn(locate.repo_key(self.repo), out)
+        self.assertFalse((self.state / "settings.json").exists())
+
+    def test_enable_rejects_a_cap_below_one(self):
+        self.assertEqual(self.encumbrance("enable", "--cap", "0")[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

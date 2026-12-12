@@ -15,7 +15,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import asks, cues, locate, migrate, settings, store, sync, views
+from quests import asks, cues, encumbrance, locate, migrate, settings, store, sync, views
 
 NO_QUESTS = 'Quests: none for this repo (say "set up quests" to create it).'
 CLAIM_LINE = "Take a quest before starting work; file side quests with `quest side`."
@@ -28,6 +28,7 @@ HOOK_LOCK_WAIT = 2.0
 HOOK_SYNC_TIMEOUT = 4.0
 HOOK_PUSH_MIN = 6.0
 MAX_LINES = 25
+_STICKY_KEYS = ("transcript_path", "exempt", "gate")
 _QUESTION_RE = re.compile(r"^QUESTION:[ \t]*(\S.*)$", re.MULTILINE)
 _GIT_LOCK_MARKERS = (".lock': File exists", "Another git process seems to be running")
 
@@ -61,14 +62,29 @@ def where() -> str:
     return "cloud" if os.environ.get("CLAUDE_CODE_REMOTE") == "true" else "local"
 
 
-def write_heartbeat(session: str, cwd: Path, state: str) -> None:
+def _heartbeat_path(session: str) -> Path:
+    return locate.state_dir() / "sessions" / f"{re.sub(r'[^A-Za-z0-9._-]', '_', session)}.json"
+
+
+def read_heartbeat(session: str) -> dict:
+    try:
+        data = json.loads(_heartbeat_path(session).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_heartbeat(session: str, cwd: Path, state: str, **fields) -> None:
+    """Later writes keep the sticky keys (transcript_path, exempt, gate) unless fields sets them."""
     if not session:
         return
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", session)
-    path = locate.state_dir() / "sessions" / f"{safe}.json"
+    path = _heartbeat_path(session)
     path.parent.mkdir(parents=True, exist_ok=True)
+    old = read_heartbeat(session)
+    sticky = {k: old[k] for k in _STICKY_KEYS if k in old}
     data = {"session": session, "label": session_label(cwd), "where": where(),
-            "repo_key": locate.repo_key(cwd), "state": state, "last_seen": store.now_iso()}
+            "repo_key": locate.repo_key(cwd), "state": state, "last_seen": store.now_iso(),
+            **sticky, **fields}
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
@@ -122,9 +138,17 @@ def session_start(data: dict) -> list[str]:
     session = data.get("session_id") or ""
     cwd = Path(data.get("cwd") or os.getcwd())
     try:
-        write_heartbeat(session, cwd, "active")
+        fields = {"transcript_path": data.get("transcript_path"), "exempt": encumbrance.is_exempt(os.environ)}
+        if data.get("source") == "startup":
+            fields["gate"] = "armed"
+        write_heartbeat(session, cwd, "active", **fields)
     except Exception:
         _log_error("session-start heartbeat")
+    try:
+        if encumbrance.load_settings().enabled:
+            encumbrance.touch_alive()
+    except Exception:  # noqa: BLE001 hooks fail open on any error
+        _log_error("session-start alive marker")
     wrote_env = False
     if session:
         try:

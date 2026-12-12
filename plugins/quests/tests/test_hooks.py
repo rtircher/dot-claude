@@ -283,6 +283,42 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(self.hook("end", payload).returncode, 0)
         self.assertEqual(self.heartbeat("s1")["state"], "ended")
 
+    def test_session_start_arms_gate_on_startup_only(self):
+        for source, gate in (("startup", "armed"), ("resume", None), ("compact", None), ("clear", None)):
+            sid = f"g-{source}"
+            self.hook("session-start", {"session_id": sid, "cwd": str(self.repo), "source": source})
+            self.assertEqual(self.heartbeat(sid).get("gate"), gate, source)
+
+    def test_later_heartbeats_keep_transcript_exempt_and_gate(self):
+        payload = {"session_id": "s1", "cwd": str(self.repo), "source": "startup", "transcript_path": "/tmp/t.jsonl"}
+        self.hook("session-start", payload, WIP_EXEMPT="1")
+        for event in ("prompt", "stop", "end"):
+            self.hook(event, dict(payload, prompt="x"))
+            hb = self.heartbeat("s1")
+            self.assertEqual((hb["transcript_path"], hb["exempt"], hb["gate"]), ("/tmp/t.jsonl", True, "armed"), event)
+
+    def test_session_start_records_exempt_flag(self):
+        payload = {"session_id": "s1", "cwd": str(self.repo), "source": "startup"}
+        self.hook("session-start", payload, WIP_EXEMPT="1")
+        self.assertIs(self.heartbeat("s1")["exempt"], True)
+        self.hook("session-start", dict(payload, session_id="s2"), WIP_EXEMPT="0")
+        self.assertIs(self.heartbeat("s2")["exempt"], False)
+
+    def test_session_start_touches_alive_only_when_enabled(self):
+        alive = self.state / "encumbrance.alive"
+        payload = {"session_id": "s1", "cwd": str(self.repo), "source": "startup"}
+        self.hook("session-start", payload)
+        self.assertFalse(alive.exists())
+        (self.state / "settings.json").write_text(json.dumps({"encumbrance": {"enabled": True}}), encoding="utf-8")
+        self.hook("session-start", payload)
+        self.assertTrue(alive.exists())
+
+    def test_read_heartbeat_is_empty_when_absent_or_unreadable(self):
+        self.assertEqual(hooks.read_heartbeat("nope"), {})
+        (self.state / "sessions").mkdir(parents=True)
+        (self.state / "sessions" / "bad.json").write_text("{x", encoding="utf-8")
+        self.assertEqual(hooks.read_heartbeat("bad"), {})
+
     def quest(self, *args):
         p = subprocess.run([str(QUEST_BIN), *args], cwd=self.repo, capture_output=True,
                            text=True, env=dict(os.environ), check=False)
