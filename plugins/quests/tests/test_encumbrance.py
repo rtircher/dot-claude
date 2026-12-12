@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from quests import encumbrance, locate, settings, views
+from quests.store import Owner, QuestLog, Ticket
 
 from tests import gitfixture as gf
 
@@ -79,6 +80,58 @@ class EncumbranceTest(unittest.TestCase):
         self.beat("recent", last_seen=NOW - timedelta(hours=1), transcript_path=gone)
         self.beat("stale", last_seen=NOW - timedelta(hours=13), transcript_path=gone)
         self.assertEqual(encumbrance.open_sessions(NOW), ["recent"])
+
+    def test_title_skips_slash_command_line(self):
+        self.assertEqual(encumbrance.title_from("/clear\n\n  Set   up\tbackups  \nmore", "x"), "Set up backups")
+
+    def test_title_redacts_token_like_runs(self):
+        for secret in ("xoxb-123-abc", "ghp_abcdef123456", "sk-abc123", "AKIAABCDEFGHIJKLMNOP", "a" * 32):
+            title = encumbrance.title_from(f"use {secret} for backups", "x")
+            self.assertEqual(title, "use [redacted] for backups", secret)
+
+    def test_title_fallback_when_only_a_slash_command(self):
+        self.assertEqual(encumbrance.title_from("/clear\n/compact", "lab"), "Queued request from session lab")
+        self.assertEqual(encumbrance.title_from("  \n", "lab"), "Queued request from session lab")
+
+    def test_title_cut_to_80(self):
+        self.assertEqual(len(encumbrance.title_from("word " * 40, "x")), 80)
+
+    def log(self, status="todo", owner=None, tid="t-ab12c"):
+        t = Ticket(tid, "Set up backups", status, None, None, [], owner, [], "2026-01-10T00:00:00Z",
+                   "2026-01-10T00:00:00Z")
+        return QuestLog({}, {}, {tid: t})
+
+    def test_quest_passes_unclaimed(self):
+        self.assertTrue(encumbrance.quest_passes("work on t-ab12c please", "s1", [self.log()]))
+
+    def test_quest_passes_claimed_by_this_session(self):
+        owner = Owner("s1", "lab", "local", "2026-01-10T00:00:00Z")
+        self.assertTrue(encumbrance.quest_passes("t-ab12c", "s1", [self.log("in_progress", owner)]))
+
+    def test_quest_claimed_by_another_session_does_not_pass(self):
+        owner = Owner("s2", "lab", "local", "2026-01-10T00:00:00Z")
+        self.assertFalse(encumbrance.quest_passes("t-ab12c", "s1", [self.log("in_progress", owner)]))
+
+    def test_done_quest_does_not_pass(self):
+        for status in ("done", "dropped"):
+            self.assertFalse(encumbrance.quest_passes("t-ab12c", "s1", [self.log(status)]))
+
+    def test_id_on_second_line_does_not_pass(self):
+        self.assertFalse(encumbrance.quest_passes("hello\nt-ab12c", "s1", [self.log()]))
+
+    def test_unknown_id_does_not_pass(self):
+        self.assertFalse(encumbrance.quest_passes("t-zzzzz", "s1", [self.log()]))
+        self.assertFalse(encumbrance.quest_passes("no id here", "s1", [self.log()]))
+
+    def test_spooled_quest_passes(self):
+        gf.make_remote(self.tmp, "origin.git", branch=None)
+        ref = locate.QuestsRef("example/repo", "same", str(self.tmp / "origin.git"), gf.BRANCH)
+        self.assertEqual(encumbrance.file_quest(ref, None, "Set up backups", "s1")[:2], "t-")
+        spooled = [json.loads(line) for line in (self.state / "journal" / f"{locate.slug(ref.key)}.hooks.jsonl")
+                   .read_text().splitlines()]
+        self.assertEqual([o["op"] for o in spooled], ["create_ticket", "note"])
+        self.assertEqual(spooled[1]["text"], "filed by Encumbrance from session s1")
+        self.assertEqual(spooled[1]["id"], spooled[0]["id"])
 
     def test_touch_alive_sets_the_marker(self):
         encumbrance.touch_alive()

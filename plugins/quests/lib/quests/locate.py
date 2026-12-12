@@ -209,6 +209,12 @@ class UnknownKey(Exception):
         self.matches = matches or []
 
 
+def cached_ref(cwd: Path) -> QuestsRef | None:
+    """The configured ref for cwd's repo, read from the local config only: no network."""
+    key = repo_key(cwd)
+    return None if key is None else _usable_ref(key, _load_config().get(key))
+
+
 def configured_refs() -> list[QuestsRef]:
     refs = (_usable_ref(key, entry) for key, entry in sorted(_load_config().items()))
     return [r for r in refs if r is not None]

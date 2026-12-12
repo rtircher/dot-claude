@@ -143,6 +143,19 @@ Hooks never take the per-log lock, write the journal or touch the network. A hoo
 
 Off by default. With `{"asks": {"stop_hook": true}}` in `settings.json` under the state directory, a session that ends with a line starting `QUESTION: <text>` in its last message files that text as an ask (`consent=unknown`, `from=<quest id>`) on the one quest it has in progress, through the spool. It does nothing when the session owns zero or several in-progress quests (a quest already waiting on an ask is blocked, so it does not count). The hook fails open and logs errors to `hook-errors.log`.
 
+## Encumbrance (opt-in)
+
+Off by default. `quest encumbrance enable [--cap N] [--default-log KEY]` turns it on (cap 3 unless set; `disable` turns it off; `status [--json]` shows the count). It caps how many sessions you keep open on one machine: a session counts while it has not ended, is not exempt, and its transcript (or, failing that, its heartbeat) was touched within 12 hours, in any repo. Print-mode runs (`claude -p`) and sessions started with `WIP_EXEMPT=1` are never counted or gated.
+
+The gate runs once per session, on its first prompt after a fresh start (not on resume, compact or clear). When the count, this session included, is above the cap, the prompt is filed as a todo quest in the repo's log (or in `--default-log` when the session is outside a repo) through the hook spool, and the session is told to wait for you. A first line that names an open, unclaimed (or self-claimed) quest id passes without filing. The user sees one of:
+
+- `Over-encumbered (<n>/<cap>). Filed as <id>: start anyway, or archive this session to leave it queued.`
+- `Over-encumbered (<n>/<cap>). Nothing could be filed: archive this session, or start anyway.`
+
+Hook output is not shown in every client, so the model is told to repeat the line word for word. The hook never takes the log lock, writes the journal or touches the network, fails open, and logs errors to `hook-errors.log`.
+
+Privacy: a filed title is the prompt's first non-empty line that is not a slash command, cut to 80 characters, with token-like strings replaced by `[redacted]`. With a `same`-mode log, the next sync pushes that title to the code repo's remote. The full prompt is never stored.
+
 ## Known limits
 
 - The pane cannot jump to another session.

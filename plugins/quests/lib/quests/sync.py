@@ -26,8 +26,9 @@ LOCK_WAIT = 20.0
 STALE_INDEX_LOCK = 60.0
 _NO_HOOKS = ["-c", "core.hooksPath=/dev/null"]
 _FALLBACK_IDENTITY = ["-c", "user.name=quests", "-c", "user.email=quests@users.noreply.invalid"]
-# Hooks spool these without the log lock; replaying one twice is harmless, as an identical ask is skipped.
-SPOOLABLE = ("ask",)
+# Hooks spool these without the log lock. A replayed ask is skipped, a replayed create_ticket is a no-op,
+# and a replayed note repeats one line at worst.
+SPOOLABLE = ("ask", "create_ticket", "note")
 _REJECTED = ("rejected", "non-fast-forward", "fetch first")
 
 

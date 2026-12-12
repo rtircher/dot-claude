@@ -598,7 +598,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(path.read_text(), before)
 
     def test_spool_append_refuses_non_replayable_ops(self):
-        for op in (self._move_down(), note_op("t-1", "x")):
+        link = {"op": "add_link", "id": "t-1", "link": "x", "at": "2026-01-01T00:00:00Z", "session": "s"}
+        for op in (self._move_down(), link):
             with self.assertRaises(ValueError):
                 sync.spool_append(self.ref, [op])
         self.assertFalse(self._spool_file().exists())

@@ -184,12 +184,25 @@ def session_start(data: dict) -> list[str]:
 
 
 def prompt(data: dict) -> dict | None:
-    write_heartbeat(data.get("session_id") or "", Path(data.get("cwd") or os.getcwd()), "active")
-    kind = cues.match(data.get("prompt") or "")
-    ctx = {"park": PARK_CONTEXT, "btw": BTW_CONTEXT}.get(kind)
-    if ctx is None:
+    session = data.get("session_id") or ""
+    cwd = Path(data.get("cwd") or os.getcwd())
+    text = data.get("prompt") or ""
+    armed = read_heartbeat(session).get("gate") == "armed" if session else False
+    write_heartbeat(session, cwd, "active", **({"gate": "done"} if armed else {}))
+    gated = None
+    if armed:  # flipped to done first: the gate runs once per session, whatever it decides
+        try:
+            gated = encumbrance.gate(text, session, cwd, session_label(cwd), os.environ)
+        except Exception:  # noqa: BLE001 hooks fail open on any error
+            _log_error("prompt gate")
+    cue = {"park": PARK_CONTEXT, "btw": BTW_CONTEXT}.get(cues.match(text))
+    if gated is None and cue is None:
         return None
-    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}
+    if gated is None:
+        return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": cue}}
+    if cue is not None:
+        gated["hookSpecificOutput"]["additionalContext"] += "\n" + cue
+    return gated
 
 
 def stop(data: dict) -> None:

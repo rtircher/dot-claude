@@ -1,3 +1,4 @@
+import fcntl
 import io
 import json
 import os
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from quests import asks, hooks, locate, sync
+from quests import asks, encumbrance, hooks, locate, store, sync
 
 from tests import gitfixture as gf
 
@@ -292,10 +293,10 @@ class HooksTest(unittest.TestCase):
     def test_later_heartbeats_keep_transcript_exempt_and_gate(self):
         payload = {"session_id": "s1", "cwd": str(self.repo), "source": "startup", "transcript_path": "/tmp/t.jsonl"}
         self.hook("session-start", payload, WIP_EXEMPT="1")
-        for event in ("prompt", "stop", "end"):
+        for event, gate in (("stop", "armed"), ("end", "armed"), ("prompt", "done"), ("stop", "done")):
             self.hook(event, dict(payload, prompt="x"))
             hb = self.heartbeat("s1")
-            self.assertEqual((hb["transcript_path"], hb["exempt"], hb["gate"]), ("/tmp/t.jsonl", True, "armed"), event)
+            self.assertEqual((hb["transcript_path"], hb["exempt"], hb["gate"]), ("/tmp/t.jsonl", True, gate), event)
 
     def test_session_start_records_exempt_flag(self):
         payload = {"session_id": "s1", "cwd": str(self.repo), "source": "startup"}
@@ -318,6 +319,127 @@ class HooksTest(unittest.TestCase):
         (self.state / "sessions").mkdir(parents=True)
         (self.state / "sessions" / "bad.json").write_text("{x", encoding="utf-8")
         self.assertEqual(hooks.read_heartbeat("bad"), {})
+
+    def gate_setup(self, cap=1, others=2, enabled=True):
+        """A quest log, `others` fresh heartbeats of other sessions, settings, and session s1 started."""
+        self.init_quests()
+        self.ref = locate.resolve(self.repo)
+        if enabled:
+            (self.state / "settings.json").write_text(json.dumps({"encumbrance": {"enabled": True, "cap": cap}}))
+        for i in range(others):
+            sid = f"other{i}"
+            (self.state / "sessions").mkdir(parents=True, exist_ok=True)
+            (self.state / "sessions" / f"{sid}.json").write_text(json.dumps(
+                {"session": sid, "label": sid, "where": "local", "repo_key": None, "state": "active",
+                 "last_seen": store.now_iso()}))
+
+    def start(self, sid="s1", cwd=None, source="startup", **env):
+        p = self.hook("session-start", {"session_id": sid, "cwd": str(cwd or self.repo), "source": source}, **env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def first_prompt(self, text="Please set up backups\nwith details", sid="s1", cwd=None, **env):
+        p = self.hook("prompt", {"session_id": sid, "cwd": str(cwd or self.repo), "prompt": text}, **env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout) if p.stdout.strip() else None
+
+    def gate_titles(self):
+        return {t.id: t for t in sync.read_local(self.ref).tickets.values()}
+
+    def test_gate_files_and_reports_over_cap(self):
+        self.gate_setup()
+        self.start()
+        before = gf.git(self.origin, "rev-parse", f"refs/heads/{gf.BRANCH}").stdout
+        out = self.first_prompt()
+        (new,) = [t for t in self.gate_titles().values() if t.title == "Please set up backups"]
+        self.assertEqual(out["systemMessage"], encumbrance.OVER_MSG.format(n=3, cap=1, id=new.id))
+        self.assertEqual(new.status, "todo")
+        self.assertIn("filed by Encumbrance from session s1", [e.text for e in new.log])
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(f"quest take {new.id} --repo", ctx)
+        self.assertTrue(ctx.endswith(f" Tell the user verbatim: {out['systemMessage']}"))
+        self.assertEqual(gf.git(self.origin, "rev-parse", f"refs/heads/{gf.BRANCH}").stdout, before)
+
+    def test_gate_runs_once(self):
+        self.gate_setup()
+        self.start()
+        self.assertIsNotNone(self.first_prompt())
+        self.assertIsNone(self.first_prompt("again"))
+        self.assertEqual(self.heartbeat("s1")["gate"], "done")
+
+    def test_gate_not_armed_on_resume(self):
+        self.gate_setup()
+        self.start(source="resume")
+        self.assertIsNone(self.first_prompt())
+
+    def test_gate_passes_without_a_heartbeat(self):
+        self.gate_setup()
+        self.assertIsNone(self.first_prompt())
+
+    def test_gate_passes_under_cap(self):
+        self.gate_setup(cap=3)
+        self.start()
+        self.assertIsNone(self.first_prompt())
+
+    def test_gate_passes_with_quest_id_on_first_line(self):
+        self.gate_setup()
+        tid = json.loads(self.quest("add", "Set up restores", "--session", "x", "--json"))["id"]
+        self.start()
+        self.assertIsNone(self.first_prompt(f"{tid} go ahead"))
+        self.assertEqual(self.heartbeat("s1")["gate"], "done")
+
+    def test_gate_skips_exempt_session(self):
+        self.gate_setup()
+        self.start(WIP_EXEMPT="1")
+        self.assertIsNone(self.first_prompt(WIP_EXEMPT="1"))
+
+    def test_gate_off_by_default(self):
+        self.gate_setup(enabled=False)
+        self.start()
+        self.assertIsNone(self.first_prompt())
+        self.assertEqual(self.heartbeat("s1")["gate"], "done")
+
+    def test_gate_files_in_default_log_outside_a_repo(self):
+        self.gate_setup()
+        key = locate.repo_key(self.repo)
+        (self.state / "settings.json").write_text(json.dumps(
+            {"encumbrance": {"enabled": True, "cap": 1, "default_log": locate.alias(key)}}))
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        self.start(cwd=elsewhere)
+        out = self.first_prompt(cwd=elsewhere)
+        self.assertIn("Filed as t-", out["systemMessage"])
+        self.assertTrue([t for t in self.gate_titles().values() if t.title == "Please set up backups"])
+
+    def test_gate_unwritable_spool_reports_and_exits_0(self):
+        self.gate_setup()
+        self.start()
+        journal = self.state / "journal"
+        journal.mkdir(parents=True, exist_ok=True)
+        journal.chmod(0o500)
+        self.addCleanup(journal.chmod, 0o700)
+        out = self.first_prompt()
+        self.assertEqual(out["systemMessage"], encumbrance.UNFILED_MSG.format(n=3, cap=1))
+        self.assertIn("nothing could be filed", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_gate_holds_the_hook_budget_when_the_log_lock_is_busy(self):
+        self.gate_setup()
+        self.start()
+        lock = self.state / "locks" / f"{sync.slug(self.ref.key)}.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock, "a+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            out = self.first_prompt()
+        self.assertIn("Filed as t-", out["systemMessage"])
+        self.assertLess(self.elapsed, 3.0)
+
+    def test_gate_and_park_cue_share_one_context(self):
+        self.gate_setup()
+        self.start()
+        out = self.first_prompt("park it: later")
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        gate_part, cue_part = ctx.split("\n", 1)
+        self.assertTrue(gate_part.startswith("Encumbrance:"))
+        self.assertEqual(cue_part, hooks.PARK_CONTEXT)
 
     def quest(self, *args):
         p = subprocess.run([str(QUEST_BIN), *args], cwd=self.repo, capture_output=True,

@@ -103,6 +103,15 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime(TS_FMT)
 
 
+_TICKET_ID_RE = re.compile(r"\bt-[a-z0-9]{5}\b")
+
+
+def find_ticket_id(text: str) -> str | None:
+    """The first quest id written in text."""
+    m = _TICKET_ID_RE.search(text)
+    return m.group(0) if m else None
+
+
 def new_id(prefix: str, existing: set[str]) -> str:
     while True:
         cand = prefix + "-" + "".join(random.choices(_ID_CHARS, k=5))
