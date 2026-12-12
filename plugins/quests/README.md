@@ -13,7 +13,7 @@ This repo is a plugin marketplace and `quests` has an entry in `.claude-plugin/m
 /plugin install quests@dot-claude
 ```
 
-Requires `python3` (standard library only) and `git`.
+Requires `python3` (standard library only) and `git`. `read_local` extracts with the tar `data` filter: Python 3.12+, or 3.8.17, 3.9.17, 3.10.12, 3.11.4 and later patch releases; older ones return no local view.
 
 ## Setup
 
@@ -57,7 +57,7 @@ Per-machine state (session heartbeats, checkouts, hook error log) is kept under 
 
 ## CLI reference
 
-All commands accept `--json` and `--session <id>`. Session id falls back to `$QUESTS_SESSION_ID`, then `$CLAUDE_CODE_SESSION_ID`. Other environment variables: `QUESTS_SESSION_LABEL`, `QUESTS_WHERE`, `CLAUDE_QUESTS_REPO`, `QUESTS_STATE_DIR`.
+All commands accept `--json` and `--session <id>`. Every command except `init`, `migrate` and `inbox` also accepts `--repo <key>` (see below). Session id falls back to `$QUESTS_SESSION_ID`, then `$CLAUDE_CODE_SESSION_ID`. Other environment variables: `QUESTS_SESSION_LABEL`, `QUESTS_WHERE`, `CLAUDE_QUESTS_REPO`, `QUESTS_STATE_DIR`.
 
 | Command | Purpose |
 | --- | --- |
@@ -70,8 +70,8 @@ All commands accept `--json` and `--session <id>`. Session id falls back to `$QU
 | `quest side <title> [--link L]` | Create a quest under the quest this session is on |
 | `quest take <id>` | Take a quest (takes over only a stale claim) |
 | `quest drop <id>` | Give a quest back |
-| `quest done <id>` | Mark done; if the parent is not done, prints how to go back to it |
-| `quest status <id> <status>` | `todo`, `in_progress`, `blocked`, `done`, `dropped` |
+| `quest done <id> [--force]` | Mark done; if the parent is not done, prints how to go back to it |
+| `quest status <id> <status> [--force]` | `todo`, `in_progress`, `blocked`, `done`, `dropped` |
 | `quest note <id> <text>` | Append a note |
 | `quest link <id> <link>` | Attach a doc or URL |
 | `quest main add <title> [--link L]` / `quest main list` | Manage main quests |
@@ -79,12 +79,69 @@ All commands accept `--json` and `--session <id>`. Session id falls back to `$QU
 | `quest move <id> --main <g-id>` | Move a quest and its sub-quests to another main quest |
 | `quest main move <id> (same flags)` | Reorder a main quest |
 | `quest retitle <id> <title>` / `quest main retitle <id> <title>` | Rename a quest or a main quest |
+| `quest ask <id> <question> (--consent\|--info) [--from WHO]` | Block a quest on a question (see Asks and the inbox) |
+| `quest answer <id> <answer> [--by WHO] [--ask-at ASK]` | Answer an open ask; the quest unblocks when none is left |
+| `quest inbox [--sync]` | Open asks, blocked quests and stale claims across every configured log |
 | `quest sync` | Fetch and push now |
 | `quest html [--out PATH]` | Write the whole log as one HTML page |
 
 `quest side` needs a current quest (one this session has taken and not finished); without one it exits 2 and says to use `quest add`.
 
-Exit codes: 0 ok, 1 error, 2 no quest log (or no current quest for `side`, or an unknown id for `done` and `status`), 3 take refused, 4 setup or migration refused, 5 busy.
+Exit codes: 0 ok, 1 error, 2 no quest log (or no current quest for `side`, an unknown id for `done` and `status`, an unknown or ambiguous `--repo` key, `ask` on a quest that is done or dropped, or `answer` on a quest with several open asks and no `--ask-at`), 3 take refused (`done` or `status` refused by an open ask; `answer` with no ask open in the local view, when its ask is no longer open, or when it landed as a skipped answer), 4 setup or migration refused, 5 busy.
+
+## Asks and the inbox
+
+An ask parks a question on a quest so a person can find it from any session. It is a few ordinary log notes plus a status change. The first ask written raises the log format to 3, so an older plugin refuses the log (`update dot-claude`) instead of replaying ops without these rules.
+
+`quest ask` appends this note and blocks the quest:
+
+```
+[ask] from=<asker> prior=<status> consent=<yes|no|unknown> [supersedes=<id>,<id>] :: <question>
+```
+
+`from` is a quest id or `coordinator` (the default). `prior` is the status the quest had when asked (`todo`, `in_progress` or `blocked`); the answer restores it, adjusted to the current owner (see below). `--consent` records `consent=yes` (a decision or approval is needed), `--info` records `consent=no` (an answer to a fact, no approval); `unknown` is what the Stop hook records. The question is folded to one line. A quest that is `done` or `dropped` cannot be asked (exit 2). If the quest is finished elsewhere before the ask lands, the ask stays a note and `ask` says `not blocked: quest is <status>` (`blocked: false` in `--json`). Asking the same question from the same session in the same second is refused.
+
+Every ask has an id, `<timestamp>#<4 hex>`: the hash covers the asking session as stored in the log and the question, so replaying an offline ask behind newer notes does not change it. The inbox shows it as `at <ask>` (`ask_at` in `--json`). A new ask lists the ids of the asks open when it was written in `supersedes=`; those are closed. An ask that landed from another machine in the meantime and was not seen stays open.
+
+`quest answer` appends this note, naming the ask it answers:
+
+```
+[answer] ask=<id> by=<who> :: <answer>
+```
+
+An ask is open until an answer naming it or a later ask superseding it exists, and the quest stays `blocked` while any ask is open. The answer that closes the last open ask restores `prior`, adjusted to who holds the quest now: `todo` when it was `in_progress` and nobody holds it, `in_progress` when it was `todo` and someone does. Without `--ask-at` the answer goes to the one ask open in the answerer's own local view, read before any fetch, and is carried in the op: if a different ask is open after the fetch, nothing is answered and it exits 3. With no ask open in that view it exits 3 too and says to run `quest inbox --sync`; it never answers an ask the fetch reveals. With several open it exits 2 and lists them, and `--ask-at <ask>` picks one (an empty or malformed value is a usage error). `--ask-at` naming an ask that is no longer open exits 3.
+
+`quest answer` prints `Answered <id>: "<question>" (consent|info)`; its JSON has `question`, `consent`, `fetched` and `restored` (the status the quest now has when the answer unblocked it, read back after the submit; null while another ask is still open). Without `--ask-at`, when the seen ask was answered elsewhere and none is left open, it changes nothing and exits 0.
+
+An answer replayed onto a tip where its ask has closed (an offline answer synced after the ask was replaced or answered elsewhere) is not lost and not applied. It lands in the log as a note:
+
+```
+[answer-skipped] ask=<id> by=<who> :: <answer>
+```
+
+A skipped answer stays listed by `quest inbox` and `quest show` (`skipped` in `--json`) until a later answer lands on the quest, whether or not an ask is open. The replay that lands one prints `warning: answer on <id> for <ask> was kept as a skipped note` from every command that syncs (`log`, `show`, `next`, `take`, `inbox --sync`, `sync`) and from the SessionStart summary, and `quest answer` exits 3 with `answered: false, skipped: true` when its own submit landed one. `quest take` on a quest with an open ask records the owner and leaves it blocked (it says `still blocked on N open ask(s)`; `blocked_on_asks` in `--json`).
+
+While a quest has an open ask, `quest done` and `quest status` (to anything but `blocked`) are refused with exit 3 and a message naming `quest answer`. `--force` makes the change and closes the asks that were open in the view it was made from (each op carries them as `seen_asks`) with `[answer] ask=<id> by=status :: closed by status <status>`; if another ask is open when it applies, the whole change is refused. A refused change never applies later: the journaled op is replaced by a note in the quest log recording the refusal, and the replay that refuses it prints a warning. A free `quest note` whose text starts with `[ask]`, `[answer]` or `[answer-skipped]` is stored with a `note: ` prefix so it never parses as one.
+
+`quest inbox` reads every configured log from the local checkouts (`--sync` fetches them first) and prints a `Needs you: N asks, N blocked, N stale` header, then one line per open ask:
+
+```
+ask [consent|info] <repo> <id> <title>: <question> (from <asker>, <age>, at <ask>)
+```
+
+Asks sort consent first, oldest first; skipped answers follow. Blocked quests without an ask and stale claims follow, then a line for any log that is unfetched, unreadable, needs a newer plugin, or was last synced over an hour ago. In `--json`, each ask has `ask_at` (the current ask's id, what `--ask-at` takes) and `asked_at` (the oldest ask it superseded, else its own time: the age shown). Last sync is the mtime of the per-log `journal/<slug>.synced` marker in the state directory, touched on each successful fetch.
+
+### Repo keys
+
+`--repo <key>` addresses a log from any directory. The key is the repo key as listed in `config.json`, its slug (lowercased, non-alphanumerics as `-`), or its alias (the last path component, lowercased). It must match exactly one configured log: an unknown or ambiguous key exits 2 and lists the candidates. `--repo` is rejected (exit 1) for `init` and `migrate`, which run from the repo itself, and for `inbox`, which always spans every configured log.
+
+### Hook spool
+
+Hooks never take the per-log lock, write the journal or touch the network. A hook that records ops appends them to `journal/<slug>.hooks.jsonl` in the state directory; the next `quest` command that syncs moves them into the journal, and reads see them applied on top of the fetched log. Only `ask` ops are spooled. A spooled ask is visible on other machines only after a quest command syncs on this machine (the Stop hook does not sync).
+
+### Stop hook (opt-in)
+
+Off by default. With `{"asks": {"stop_hook": true}}` in `settings.json` under the state directory, a session that ends with a line starting `QUESTION: <text>` in its last message files that text as an ask (`consent=unknown`, `from=<quest id>`) on the one quest it has in progress, through the spool. It does nothing when the session owns zero or several in-progress quests (a quest already waiting on an ask is blocked, so it does not count). The hook fails open and logs errors to `hook-errors.log`.
 
 ## Known limits
 

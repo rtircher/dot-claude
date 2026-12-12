@@ -189,6 +189,45 @@ def is_old_branch(branch: str) -> bool:
     return branch == OLD_SAME_BRANCH or branch.startswith(OLD_EXTERNAL_PREFIX)
 
 
+def _entry_ref(key: str, entry: object) -> QuestsRef | None:
+    """The ref a config entry holds, old-branch entries included; None when malformed."""
+    if isinstance(entry, dict) and all(isinstance(entry.get(k), str) for k in ("mode", "url", "branch")):
+        return QuestsRef(key, entry["mode"], entry["url"], entry["branch"])
+    return None
+
+
+def _usable_ref(key: str, entry: object) -> QuestsRef | None:
+    ref = _entry_ref(key, entry)
+    return None if ref is None or is_old_branch(ref.branch) else ref
+
+
+class UnknownKey(Exception):
+    def __init__(self, name: str, keys: list[str], matches: list[str] | None = None):
+        super().__init__(name)
+        self.name = name
+        self.keys = keys
+        self.matches = matches or []
+
+
+def configured_refs() -> list[QuestsRef]:
+    refs = (_usable_ref(key, entry) for key, entry in sorted(_load_config().items()))
+    return [r for r in refs if r is not None]
+
+
+def alias(key: str) -> str:
+    return key.rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def resolve_key(name: str) -> QuestsRef:
+    """The configured ref a full key, its slug or its alias names; UnknownKey unless exactly one matches."""
+    refs = configured_refs()
+    wanted = name.strip().lower()
+    hits = [r for r in refs if wanted in (r.key.lower(), slug(r.key), alias(r.key))]
+    if len(hits) != 1:
+        raise UnknownKey(name, [r.key for r in refs], [r.key for r in hits])
+    return hits[0]
+
+
 def resolve(cwd: Path, deadline: float | None = None, probe: Probe | None = None) -> QuestsRef | None:
     """`deadline` is a time.monotonic() end shared with the caller's other network work.
 
@@ -199,10 +238,10 @@ def resolve(cwd: Path, deadline: float | None = None, probe: Probe | None = None
     if key is None:
         return None
     entry = _load_config().get(key)
-    if isinstance(entry, dict) and all(isinstance(entry.get(k), str) for k in ("mode", "url", "branch")):
-        if is_old_branch(entry["branch"]):
-            return None  # needs `quest migrate`; never used as is, and not negative-cached
-        return QuestsRef(key, entry["mode"], entry["url"], entry["branch"])
+    saved = _entry_ref(key, entry)
+    if saved is not None:
+        # an old-branch entry needs `quest migrate`: never used as is, and not negative-cached
+        return None if is_old_branch(saved.branch) else saved
     if deadline is None:
         deadline = time.monotonic() + _LS_REMOTE_DEADLINE
     network = not _negative_fresh(key)

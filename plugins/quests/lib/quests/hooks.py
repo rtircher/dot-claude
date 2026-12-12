@@ -15,7 +15,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import cues, locate, migrate, store, sync, views
+from quests import asks, cues, locate, migrate, settings, store, sync, views
 
 NO_QUESTS = 'Quests: none for this repo (say "set up quests" to create it).'
 CLAIM_LINE = "Take a quest before starting work; file side quests with `quest side`."
@@ -28,6 +28,7 @@ HOOK_LOCK_WAIT = 2.0
 HOOK_SYNC_TIMEOUT = 4.0
 HOOK_PUSH_MIN = 6.0
 MAX_LINES = 25
+_QUESTION_RE = re.compile(r"^QUESTION:[ \t]*(\S.*)$", re.MULTILINE)
 _GIT_LOCK_MARKERS = (".lock': File exists", "Another git process seems to be running")
 
 
@@ -61,7 +62,6 @@ def where() -> str:
 
 
 def write_heartbeat(session: str, cwd: Path, state: str) -> None:
-    """repo_key is null outside git; load_sessions then ignores the file."""
     if not session:
         return
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", session)
@@ -108,11 +108,13 @@ def _summary_text(ref, session: str, push: bool = True) -> str:
     if not (d / "board.json").exists():
         return f"Quests: {ref.key} (unsynced, not fetched yet)"
     qlog = store.load_quests(d)
-    sessions = views.load_sessions(locate.state_dir(), ref.key)
+    sessions = views.load_sessions(locate.state_dir())
     s = views.summary(qlog, sessions, datetime.now(timezone.utc), session, synced)
     text = views.render_text(s)
     if locked:
         text = text.replace(" (unsynced)", " (unsynced: quest checkout locked by another git process)", 1)
+    if res is not None and res.warnings:
+        text += "".join(f"\nwarning: {w}" for w in res.warnings)
     return text
 
 
@@ -166,6 +168,36 @@ def prompt(data: dict) -> dict | None:
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}
 
 
+def stop(data: dict) -> None:
+    """Opt-in: file a worker's final `QUESTION:` line as an ask on its one in-progress quest."""
+    asks_cfg = settings.load().get("asks")
+    if not isinstance(asks_cfg, dict) or asks_cfg.get("stop_hook") is not True:
+        return
+    session = data.get("session_id") or ""
+    message = data.get("last_assistant_message")
+    if not session or not isinstance(message, str):
+        return
+    questions = _QUESTION_RE.findall(message)
+    if not questions:
+        return
+    owned = []
+    # One read_local per log inside the 5 s Stop timeout; fine for a few logs, index the ask quest by session past ~20.
+    for ref in locate.configured_refs():
+        try:
+            qlog = sync.read_local(ref)
+        except Exception:  # one unreadable log must not hide a question owed on another
+            _log_error(f"stop ask: reading {ref.key}")
+            continue
+        if qlog is None:
+            continue
+        owned += [(ref, t) for t in views.held_by(qlog, session)]
+    if len(owned) != 1:
+        return
+    ref, t = owned[0]
+    sync.spool_append(ref, asks.ask_ops(t, asker=t.id, consent="unknown", question=questions[-1].strip(),
+                                        at=store.now_iso(), session=session))
+
+
 def _log_error(event: str) -> None:
     try:
         path = locate.state_dir() / "hook-errors.log"
@@ -195,6 +227,11 @@ def main(argv: list[str]) -> int:
         elif event in ("stop", "end"):
             write_heartbeat(data.get("session_id") or "", cwd,
                             "waiting" if event == "stop" else "ended")
+            if event == "stop":
+                try:
+                    stop(data)
+                except Exception:  # noqa: BLE001 hooks fail open on any error
+                    _log_error("stop ask")
     except Exception:
         _log_error(event)
     return 0

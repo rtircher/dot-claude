@@ -2,9 +2,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from quests import locate
 from quests.locate import QuestsRef
+
 from tests import gitfixture as gf
 
 
@@ -38,7 +40,6 @@ class LocateTest(unittest.TestCase):
         self.assertIsNone(locate.resolve(plain))
 
     def test_negative_resolve_is_cached_and_cleared(self):
-        from unittest import mock
         code = gf.make_code_repo(self.tmp, gf.make_remote(self.tmp, branch=None))
         self.assertIsNone(locate.resolve(code))
         with mock.patch.object(locate, "run_git") as rg:
@@ -48,6 +49,35 @@ class LocateTest(unittest.TestCase):
         with mock.patch.object(locate, "_remote_heads", return_value=set()) as probe:
             self.assertIsNone(locate.resolve(code))
             self.assertTrue(probe.called)
+
+    def _save(self, *keys):
+        for k in keys:
+            locate.save_config(QuestsRef(k, "same", "https://" + k, "claude/quests"))
+
+    def test_resolve_key_by_full_key_slug_and_alias(self):
+        self._save("github.com/Example/Repo", "example.com/acme/widgets")
+        want = "github.com/Example/Repo"
+        for name in (want, want.lower(), "github-com-example-repo", "repo", "REPO"):
+            self.assertEqual(locate.resolve_key(name).key, want)
+        self.assertEqual(locate.alias(want), "repo")
+
+    def test_resolve_key_unknown_lists_configured_keys(self):
+        self._save("example.com/b/two", "example.com/a/one")
+        with self.assertRaises(locate.UnknownKey) as cm:
+            locate.resolve_key("nope")
+        self.assertEqual(cm.exception.name, "nope")
+        self.assertEqual(cm.exception.keys, ["example.com/a/one", "example.com/b/two"])
+
+    def test_resolve_key_ambiguous_alias_is_unknown(self):
+        self._save("example.com/a/repo", "example.org/b/repo")
+        with self.assertRaises(locate.UnknownKey):
+            locate.resolve_key("repo")
+        self.assertEqual(locate.resolve_key("example.com/a/repo").key, "example.com/a/repo")
+
+    def test_configured_refs_skip_old_branch_entries(self):
+        self._save("example.com/a/one")
+        locate.save_config(QuestsRef("example.com/a/old", "same", "u", locate.OLD_SAME_BRANCH))
+        self.assertEqual([r.key for r in locate.configured_refs()], ["example.com/a/one"])
 
     def test_slug(self):
         self.assertEqual(locate.slug("Example.com/Acme/widgets"), "example-com-acme-widgets")

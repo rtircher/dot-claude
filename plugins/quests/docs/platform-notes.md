@@ -104,3 +104,23 @@ session id. The skill tells Claude to pass `--session <session-id>` when
   `CLAUDE_ENV_FILE` working; keep the fallback above.
 - Task 9 (pane): ship as a plugin module; shell out to the CLI for data; poll
   with `$.clock.every`; no session jump, so show ids as text.
+
+## Hook payloads and session facts
+
+Unverified: the `--resume` picker, Remote Control and the desktop app.
+
+- **Stop payload.** Carries `last_assistant_message` (string, the final reply
+  text) and `transcript_path` (`~/.claude/projects/<cwd-slug>/<session_id>.jsonl`).
+  Other keys: `session_id`, `cwd`, `prompt_id`, `permission_mode`, `effort`,
+  `model`, `context_window`, `stop_hook_active`, `background_tasks`,
+  `session_crons`. The ask fallback reads `last_assistant_message`.
+- **SessionStart `source`.** `startup` (fresh), `compact` (`/compact`), `resume`
+  (`claude --continue`).
+- **`systemMessage`.** A hook's `systemMessage` shows in the pane in plain tmux
+  (default and named server).
+- **Entrypoint.** `claude -p` sets `CLAUDE_CODE_ENTRYPOINT=sdk-cli`; interactive
+  sessions (startup, compact, resume) set `cli`.
+- **Bash tool in tmux.** Stdin is not a tty, `TMUX_PANE` is set, and the hosting
+  tmux session name is visible. A tty-only gate would fail there.
+- **SessionEnd.** Fires after `kill-window` with the same `session_id` and
+  `"reason":"other"`; `/exit` gives its own separate event.

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from quests import ops, store
+from quests import asks, ops, store
 
 
 def seed(root):
@@ -51,6 +51,41 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(t.goal, "g-1")
         self.assertEqual(t.updated, "2026-10-18T11:00:00Z")
         self.assertEqual((t.log[-1].session, t.log[-1].text), ("s2", "hello"))
+
+    def test_the_first_ask_raises_the_log_format(self):
+        self.run_ops(create_ops())
+        self.assertLess(store.read_format(self.root), store.FORMAT)
+        ask = {"op": "ask", "at": "2026-10-18T10:00:00Z", "session": "s9", "id": "t-1",
+               "text": asks.format_ask("coordinator", "todo", "yes", "Push?")}
+        self.run_ops([ask])
+        self.assertEqual(store.read_format(self.root), ops.ASK_FORMAT)
+        self.run_ops([ask])
+        self.assertEqual(store.read_format(self.root), ops.ASK_FORMAT)
+
+    def test_a_refusal_note_survives_an_op_missing_its_fields(self):
+        note = ops.refusal_note(ops.Rejected("refused", {"op": "set_status"}, ask=True))
+        self.assertEqual((note["op"], note["text"]), ("note", "refused"))
+        self.assertTrue(all(note[k] for k in ("at", "session")))
+
+    def test_an_answer_op_without_its_ask_or_answerer_is_refused(self):
+        self.run_ops(create_ops())
+        base = {"op": "answer", "at": "2026-10-18T11:00:00Z", "session": "s2", "id": "t-1",
+                "ask": "2026-10-18T10:00:00Z#abcd", "by": "coordinator", "text": "ok"}
+        for missing in ("ask", "by", "text"):
+            with self.subTest(missing):
+                warnings = self.run_ops([{k: v for k, v in base.items() if k != missing}])
+                self.assertEqual(warnings, [f"answer: missing field(s) {missing}"])
+
+    def test_claiming_a_quest_with_an_open_ask_records_the_owner_and_leaves_it_blocked(self):
+        self.run_ops(create_ops())
+        self.run_ops([{"op": "ask", "at": "2026-10-18T10:00:00Z", "session": "s9", "id": "t-1",
+                       "text": asks.format_ask("coordinator", "todo", "yes", "Push?")},
+                      {"op": "claim", "at": "2026-10-18T10:05:00Z", "session": "s1", "id": "t-1", "owner": owner()}])
+        t = self.ticket()
+        self.assertEqual((t.status, t.owner.session), ("blocked", "s1"))
+        self.run_ops([{"op": "answer", "at": "2026-10-18T11:00:00Z", "session": "s2", "id": "t-1",
+                       "ask": asks.open_asks(t)[0].id, "by": "coordinator", "text": "ok"}])
+        self.assertEqual(self.ticket().status, "in_progress")
 
     def test_done_releases_owner(self):
         self.run_ops(create_ops())
@@ -383,6 +418,7 @@ class MoveTest(unittest.TestCase):
         self.assertEqual(goals(), ["g-2", "g-3", "g-1"])
         self.assertEqual(sorted(x.order for x in store.load_quests(self.root).goals.values()), [1, 2, 3])
         self.assertEqual(store.read_format(self.root), 1)  # goals already had order
+
 
 
 if __name__ == "__main__":

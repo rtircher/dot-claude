@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # Highest board.json "format" this plugin reads and writes; a missing key means 1.
-FORMAT = 2
+FORMAT = 3
 
 _ID_CHARS = string.ascii_lowercase + string.digits
 _LOG_RE = re.compile(r"^- (\S+) \(([^)\s]*)\) ?(.*)$")
@@ -96,8 +96,11 @@ def ticket_key(t: Ticket) -> tuple:
     return (1, 0, t.created, t.id)
 
 
+TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
 def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime(TS_FMT)
 
 
 def new_id(prefix: str, existing: set[str]) -> str:
@@ -121,7 +124,7 @@ def _clean(text: str) -> str:
     return _BREAKS.sub(" / ", text)
 
 
-def _clean_session(session: str) -> str:
+def clean_session(session: str) -> str:
     return _SESSION_BAD.sub("_", session)
 
 
@@ -156,7 +159,7 @@ def write_ticket(root: Path, t: Ticket) -> Path:
         fields.append(("rank", t.rank))
     lines = ["---"] + [f"{k}: {_dump(v)}" for k, v in fields] + ["---"]
     lines += [_title_line(t.title), "", "## Log"]
-    lines += [f"- {e.at} ({_clean_session(e.session)}) {_clean(e.text)}" for e in t.log]
+    lines += [f"- {e.at} ({clean_session(e.session)}) {_clean(e.text)}" for e in t.log]
     return _write(Path(root) / "tickets" / f"{t.id}.md", "\n".join(lines) + "\n")
 
 

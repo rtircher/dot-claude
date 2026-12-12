@@ -43,6 +43,16 @@ When the user ranks work ("make X the top priority", "do X before Y", "push X do
 - A quest to another main quest, when the user asks: `quest move <id> --main <g-id>`. Its sub-quests come along.
 - Find ids with `quest log` or `quest show`. Do not move anything on inference.
 
+## Asks and the inbox
+
+Ask when the work needs a decision or an approval you cannot give yourself, and park it instead of guessing.
+
+- `quest ask <id> "<question>" --consent` for a decision or approval (it blocks the quest until answered; taking the quest does not lift the block), or `--info` for a fact you need. Add `--from <id>` as the asker if it is not the coordinator.
+- `quest answer <id> "<answer>" --ask-at <ask>` once the user decides. Take `<ask>` from the `at` in the inbox line (copy it whole, suffix included); it is required when the quest has several open asks. The quest unblocks and returns to its earlier status once its last open ask is answered. Without `--ask-at` it answers the ask you last saw (your local view; run `quest inbox --sync` first if it shows none); exit 3 means that ask had already closed or was replaced: read `quest inbox`, which also lists skipped answers, and ask again if it still matters. While a quest has an open ask, `quest done` and `quest status` exit 3 unless you pass `--force`, which closes the asks you saw and is refused if another has arrived.
+- `quest inbox` lists what needs the user across every configured repo. Use `--sync` to fetch first. Answer "what needs me" from it.
+- Add `--repo <key>` (full key, slug or alias) to act on another repo's log from here.
+- A worker with no way to ask in-session ends its final message with `QUESTION: <text>` on its own line. When the user has turned on `asks.stop_hook`, that line is filed as an ask on the quest it holds, visible on other machines once a quest command syncs here. Otherwise it stays plain text.
+
 ## Questions
 
 "What's next?" and "where are we?": answer from `quest log` (and `quest next`), not from docs.
@@ -64,4 +74,4 @@ When the user ranks work ("make X the top priority", "do X before Y", "push X do
 
 ## Command reference
 
-`quest log [--next-limit N] | next | sync | show <id> | add <title> [--main G] [--parent ID] [--link L] | side <title> [--link L] | take <id> | drop <id> | done <id> | status <id> <status> | note <id> <text> | link <id> <link> | move <id> <position flag> | retitle <id> <title> | main add <title> [--link L] | main list | main move <id> <position flag> | main retitle <id> <title> | init --mode same|external [--url URL] | migrate`
+`quest log [--next-limit N] | next | sync | show <id> | add <title> [--main G] [--parent ID] [--link L] | side <title> [--link L] | take <id> | drop <id> | done <id> [--force] | status <id> <status> [--force] | note <id> <text> | link <id> <link> | move <id> <position flag> | retitle <id> <title> | ask <id> <question> --consent|--info [--from WHO] | answer <id> <answer> [--by WHO] [--ask-at ASK] | inbox [--sync] | main add <title> [--link L] | main list | main move <id> <position flag> | main retitle <id> <title> | init --mode same|external [--url URL] | migrate`

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -6,8 +7,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from quests import hooks, locate, sync
+from quests import asks, hooks, locate, sync
+
 from tests import gitfixture as gf
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +70,45 @@ class HooksTest(unittest.TestCase):
                          'Quests: none for this repo (say "set up quests" to create it).')
         self.assertNotIn("Traceback", p.stdout + p.stderr)
         self.assertIsNone(self.heartbeat("s1")["repo_key"])
+
+    def test_session_start_summary_sees_heartbeats_of_sessions_started_in_another_repo(self):
+        self.init_quests()
+        self.claim("Rotate keys", session="s-alpha")
+        sdir = self.state / "sessions"
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "s-alpha.json").write_text(json.dumps(
+            {"session": "s-alpha", "label": "alpha", "where": "local", "repo_key": "example/other",
+             "state": "ended", "last_seen": "2026-01-01T00:00:00Z"}))
+        p = self.hook("session-start", {"session_id": "s-new", "cwd": str(self.repo)})
+        self.assertIn("Stale quests", p.stdout)
+        self.assertIn("Rotate keys", p.stdout.split("Stale quests")[1])
+
+    def test_session_start_replay_keeps_an_answer_the_ask_moved_away_from(self):
+        self.init_quests()
+        tid = self.claim("Rotate keys")
+        self.quest("ask", tid, "Which colour?", "--info", "--session", "s1")
+        state_a = os.environ["QUESTS_STATE_DIR"]
+        os.environ["QUESTS_STATE_DIR"] = str(self.tmp / "machine-b")
+        try:
+            self.quest("init", "--mode", "same")
+            self.quest("sync")
+        finally:
+            os.environ["QUESTS_STATE_DIR"] = state_a
+        gone = self.tmp / "gone.git"
+        self.origin.rename(gone)
+        self.quest("answer", tid, "blue")
+        gone.rename(self.origin)
+        os.environ["QUESTS_STATE_DIR"] = str(self.tmp / "machine-b")
+        try:
+            self.quest("ask", tid, "May I force-push main?", "--consent")
+        finally:
+            os.environ["QUESTS_STATE_DIR"] = state_a
+        p = self.hook("session-start", {"session_id": "s1", "cwd": str(self.repo)})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        texts = [e.text for e in sync.read_local(locate.resolve(self.repo)).tickets[tid].log]
+        self.assertTrue([t for t in texts if t.startswith("[answer-skipped]") and t.endswith(":: blue")], texts)
+        self.assertIn("warning: answer on", p.stdout)
+        self.assertIn("kept as a skipped note", p.stdout)
 
     def test_session_start_summary_and_heartbeat(self):
         self.init_quests()
@@ -240,6 +282,146 @@ class HooksTest(unittest.TestCase):
         self.assertEqual(self.heartbeat("s1")["state"], "waiting")
         self.assertEqual(self.hook("end", payload).returncode, 0)
         self.assertEqual(self.heartbeat("s1")["state"], "ended")
+
+    def quest(self, *args):
+        p = subprocess.run([str(QUEST_BIN), *args], cwd=self.repo, capture_output=True,
+                           text=True, env=dict(os.environ), check=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p.stdout
+
+    def claim(self, title, session="s1"):
+        tid = json.loads(self.quest("add", title, "--session", "x", "--json"))["id"]
+        self.quest("take", tid, "--session", session)
+        self.quest("status", tid, "in_progress", "--session", session)
+        return tid
+
+    def stop_setup(self, enabled=True, titles=("Set up backups",)):
+        self.init_quests()
+        ids = [self.claim(t) for t in titles]
+        if enabled:
+            (self.state / "settings.json").write_text(json.dumps({"asks": {"stop_hook": True}}))
+        self.ref = locate.resolve(self.repo)
+        return ids
+
+    def stop_hook(self, message):
+        return self.hook("stop", {"session_id": "s1", "cwd": str(self.repo),
+                                  "last_assistant_message": message})
+
+    def local(self, tid):
+        return sync.read_local(self.ref).tickets[tid]
+
+    def spool_lines(self):
+        path = self.state / "journal" / f"{sync.slug(self.ref.key)}.hooks.jsonl"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_stop_records_ask_from_question_line(self):
+        (tid,) = self.stop_setup()
+        p = self.stop_hook("Done with the config.\nQUESTION: Push the branch?")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        t = self.local(tid)
+        self.assertEqual(t.status, "blocked")
+        (ask,) = asks.open_asks(t)
+        self.assertEqual((ask.consent, ask.asker, ask.question), ("unknown", tid, "Push the branch?"))
+
+    def test_stop_ask_is_spool_only(self):
+        self.stop_setup()
+        gf.git(self.repo, "remote", "set-url", "origin", str(self.tmp / "gone.git"))
+        journal = self.state / "journal" / f"{sync.slug(self.ref.key)}.jsonl"
+        before = journal.read_text() if journal.exists() else ""
+        with sync.lock_slug(sync.slug(self.ref.key)):
+            p = self.stop_hook("QUESTION: Push the branch?")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(self.spool_lines()), 1)
+        self.assertEqual(journal.read_text() if journal.exists() else "", before)
+
+    def test_stop_without_question_line_writes_nothing(self):
+        self.stop_setup()
+        for message in ("All done, nothing to ask.", "question: Push the branch?"):
+            with self.subTest(message):
+                self.stop_hook(message)
+                self.assertEqual(self.spool_lines(), [])
+
+    def test_stop_without_exactly_one_owned_quest_writes_nothing(self):
+        self.stop_setup(titles=("Set up backups", "Rotate keys"))
+        for name, session in (("two owned", "s1"), ("none owned", "s9")):
+            with self.subTest(name):
+                p = self.hook("stop", {"session_id": session, "cwd": str(self.repo),
+                                       "last_assistant_message": "QUESTION: Push the branch?"})
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(self.spool_lines(), [])
+                self.assertFalse((self.state / "hook-errors.log").exists())
+
+    def test_stop_after_its_own_ask_writes_nothing_more(self):
+        (tid,) = self.stop_setup()
+        self.quest("ask", tid, "Push the branch?", "--info", "--session", "s1")  # the quest is blocked now
+        self.stop_hook("QUESTION: Push the branch now?")
+        self.assertEqual(self.spool_lines(), [])
+
+    def test_stop_files_the_last_question_on_this_sessions_in_progress_quest(self):
+        (mine,) = self.stop_setup()
+        theirs = self.claim("Rotate keys", session="s2")
+        idle = self.claim("Tidy the docs")
+        self.quest("status", idle, "todo", "--session", "s1")  # owned by s1 but not in progress
+        self.stop_hook("QUESTION: First?\nsome work\nQUESTION: Push the branch?")
+        self.assertEqual(asks.open_asks(self.local(mine))[0].question, "Push the branch?")
+        for tid in (theirs, idle):
+            self.assertEqual(asks.open_asks(self.local(tid)), [], tid)
+
+    def test_stop_ignores_payloads_without_a_session_or_a_text_message(self):
+        self.stop_setup()
+        for name, payload in (("no session", {"last_assistant_message": "QUESTION: Push?"}),
+                              ("no message", {"session_id": "s1"}),
+                              ("non-text message", {"session_id": "s1", "last_assistant_message": ["QUESTION: Push?"]})):
+            with self.subTest(name):
+                p = self.hook("stop", dict(payload, cwd=str(self.repo)))
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(self.spool_lines(), [])
+                self.assertFalse((self.state / "hook-errors.log").exists())
+
+    def test_stop_needs_stop_hook_to_be_exactly_true(self):
+        self.stop_setup(enabled=False)
+        for name, cfg in (("no settings file", None), ("absent", {"asks": {}}),
+                          ("string", {"asks": {"stop_hook": "yes"}}), ("not a dict", {"asks": True})):
+            with self.subTest(name):
+                settings = self.state / "settings.json"
+                settings.unlink(missing_ok=True)
+                if cfg is not None:
+                    settings.write_text(json.dumps(cfg))
+                p = self.stop_hook("QUESTION: Push the branch?")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(self.spool_lines(), [])
+                self.assertFalse((self.state / "hook-errors.log").exists())
+
+    def test_end_event_files_nothing(self):
+        self.stop_setup()
+        self.hook("end", {"session_id": "s1", "cwd": str(self.repo),
+                          "last_assistant_message": "QUESTION: Push the branch?"})
+        self.assertEqual(self.spool_lines(), [])
+
+    def test_stop_skips_logs_that_cannot_be_read(self):
+        (tid,) = self.stop_setup()
+        good = locate.resolve(self.repo)
+        unfetched = locate.QuestsRef("example/unfetched", "same", "file:///nowhere", "quests")
+        broken = locate.QuestsRef("example/broken", "same", "file:///nowhere", "quests")
+        real = sync.read_local
+
+        def read(ref):
+            if ref.key == broken.key:
+                raise ValueError("bad ticket")
+            return real(ref)
+
+        data = {"session_id": "s1", "last_assistant_message": "QUESTION: Push the branch?"}
+        with mock.patch.object(locate, "configured_refs", return_value=[unfetched, broken, good]), \
+                mock.patch.object(sync, "read_local", read):
+            hooks.stop(data)
+        self.assertEqual(asks.open_asks(self.local(tid))[0].question, "Push the branch?")
+
+    def test_stop_ask_failure_fails_open_and_logs(self):
+        self.stop_setup()
+        with mock.patch.object(hooks, "stop", side_effect=AttributeError("boom")), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"event": 1}))):
+            self.assertEqual(hooks.main(["stop"]), 0)
+        self.assertIn("stop ask", (self.state / "hook-errors.log").read_text())
 
 
 class SkillTest(unittest.TestCase):

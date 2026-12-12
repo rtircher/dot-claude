@@ -10,7 +10,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import locate, migrate, ops, render_html, setup, store, sync, views
+from quests import asks, inbox, locate, migrate, ops, render_html, setup, store, sync, views
 from quests.locate import QuestsRef
 
 NO_QUESTS = "No quest log for this repo. Run: quest init --mode same|external [--url URL]"
@@ -27,10 +27,26 @@ class _Parser(argparse.ArgumentParser):
         raise _Usage(message)
 
 
+def _report_sync(res, prefix: str = "", skip=None) -> list[str]:
+    """Print the sync warnings not matched by skip, each behind prefix; returns the ones printed."""
+    shown = [w for w in res.warnings if not (skip and skip(w))]
+    for w in shown:
+        print(f"warning: {prefix}{w}", file=sys.stderr)
+    return shown
+
+
+def _refuse_too_new(meta: dict) -> None:
+    if store.log_format(meta) > store.FORMAT:
+        raise _Fail(store.too_new_message(store.log_format(meta)), 4)
+
+
 def _common() -> argparse.ArgumentParser:
+    """Flags accepted on every command. SUPPRESS keeps a nested parser from overwriting a value
+    parsed one level up (`main --repo KEY add`); _parser sets the real defaults once."""
     p = argparse.ArgumentParser(add_help=False)
-    p.add_argument("--json", action="store_true", dest="as_json")
-    p.add_argument("--session")
+    p.add_argument("--json", action="store_true", dest="as_json", default=argparse.SUPPRESS)
+    p.add_argument("--session", default=argparse.SUPPRESS)
+    p.add_argument("--repo", metavar="KEY", default=argparse.SUPPRESS)
     return p
 
 
@@ -50,9 +66,15 @@ def _retitle_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("title")
 
 
+def _force_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--force", action="store_true",
+                   help="change the status although the quest has an open ask, closing the ask")
+
+
 def _parser() -> argparse.ArgumentParser:
     c = _common()
     p = _Parser(prog="quest", description="Shared per-repo quest log.")
+    p.set_defaults(as_json=False, session=None, repo=None)
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     s = sub.add_parser("init", parents=[c])
     s.add_argument("--mode", choices=("same", "external"), required=True)
@@ -61,7 +83,10 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_parser(name, parents=[c])
     sub.add_parser("log", parents=[c]).add_argument("--next-limit", type=int, default=5)
     for name in ("show", "take", "drop", "done"):
-        sub.add_parser(name, parents=[c]).add_argument("id")
+        s = sub.add_parser(name, parents=[c])
+        s.add_argument("id")
+        if name == "done":
+            _force_flag(s)
     s = sub.add_parser("add", parents=[c])
     s.add_argument("title")
     s.add_argument("--main", dest="goal")
@@ -73,6 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", parents=[c])
     s.add_argument("id")
     s.add_argument("status", choices=STATUSES)
+    _force_flag(s)
     s = sub.add_parser("note", parents=[c])
     s.add_argument("id")
     s.add_argument("text")
@@ -89,6 +115,22 @@ def _parser() -> argparse.ArgumentParser:
     _retitle_args(gs.add_parser("retitle", parents=[c]))
     _retitle_args(sub.add_parser("retitle", parents=[c]))
     _move_flags(sub.add_parser("move", parents=[c]), to_main=True)
+    s = sub.add_parser("ask", parents=[c])
+    s.add_argument("id")
+    s.add_argument("question")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--consent", action="store_const", const="yes", dest="consent")
+    g.add_argument("--info", action="store_const", const="no", dest="consent")
+    s.add_argument("--from", dest="asker", default="coordinator")
+    s = sub.add_parser("answer", parents=[c])
+    s.add_argument("id")
+    s.add_argument("answer")
+    s.add_argument("--by", default="coordinator")
+    s.add_argument("--ask-at", metavar="ASK",
+                   help="the open ask to answer: its id, the `at` value from `quest inbox` "
+                        "(default: the one ask open in your local view; refused when that view shows none)")
+    s = sub.add_parser("inbox", parents=[c])
+    s.add_argument("--sync", action="store_true", dest="sync_first")
     sub.add_parser("html", parents=[c]).add_argument("--out")
     sub.add_parser("migrate", parents=[c])
     return p
@@ -117,6 +159,7 @@ class _Ctx:
         """Sync (reads) and load the checkout; None when nothing has been fetched yet."""
         res = sync.sync(self.ref)
         self.synced = res.synced
+        _report_sync(res)
         return self.load_local(), res
 
     def load_local(self):
@@ -126,31 +169,58 @@ class _Ctx:
         return store.load_quests(d)
 
     def summary(self, qlog, limit=5) -> dict:
-        sessions = views.load_sessions(locate.state_dir(), self.ref.key)
+        sessions = views.load_sessions(locate.state_dir())
         return views.summary(qlog, sessions, datetime.now(timezone.utc), self.session,
                              self.synced, next_limit=limit)
 
     def op(self, name: str, **fields) -> dict:
         return {"op": name, "at": store.now_iso(), "session": self.session or "cli", **fields}
 
-    def submit(self, op: dict) -> int:
-        local = self.load_local()
-        if local is not None and store.log_format(local.meta) > store.FORMAT:
-            raise _Fail(store.too_new_message(store.log_format(local.meta)), 4)
-        res = sync.submit(self.ref, op)
+    def _record(self, res, skip=None) -> list[str]:
+        """Keep the sync state, refuse a newer format, and print the warnings not matched by skip."""
         self.synced = res.synced
         self.warnings = res.warnings
-        if res.too_new:  # the remote moved to a newer format; the op stays in the journal
+        if res.too_new:  # the remote moved to a newer format; the ops stay in the journal
             raise _Fail(store.too_new_message(res.too_new), 4)
-        lost = False
+        return _report_sync(res, skip=skip)
+
+    def submit(self, op: dict) -> int:
+        local = self.load_local()
+        if local is not None:
+            _refuse_too_new(local.meta)
+        res = sync.submit(self.ref, op)
+        # a refused move is reported by its caller
+        shown = self._record(res, skip=lambda w: isinstance(w, ops.Rejected) and w.op == op)
         needle = (f"claim on {op['id']} by {op['session']} lost to"
                   if op.get("op") == "claim" else None)
-        for w in res.warnings:
-            if isinstance(w, ops.Rejected) and w.op == op:
-                continue  # the caller reports its own refusal
-            print(f"warning: {w}", file=sys.stderr)
-            lost = lost or (needle is not None and needle in w)
-        return 3 if lost else 0
+        return 3 if needle and any(needle in w for w in shown) else 0
+
+    def refusal(self, op: dict) -> str | None:
+        """Why applying op refused it, if it did."""
+        return next((str(w) for w in self.warnings if isinstance(w, ops.Rejected) and w.op == op), None)
+
+    def submit_built(self, build):
+        """Run build(quest log) under the log lock on the freshest state; returns (info, fetched, sent)."""
+        def decide(qlog, fetched):
+            if qlog is None:
+                raise _Fail("quest log not fetched yet (remote unreachable); try again when online")
+            _refuse_too_new(qlog.meta)
+            _need_quest(qlog, self.args.id)
+            try:
+                return build(qlog.tickets[self.args.id])
+            except ValueError as e:
+                raise _Usage(str(e)) from e
+
+        try:
+            res, info, fetched, sent = sync.submit_built(self.ref, decide)
+        except Exception as e:
+            _report_sync(sync.SyncResult(False, getattr(e, "first_warnings", [])))  # what the first pass replayed
+            raise
+        if sent:
+            self._record(res)
+        else:
+            _report_sync(res)  # the first pass can still have replayed something worth saying
+        return info, fetched, sent
 
     def tail(self) -> None:
         if not self.synced and not self.args.as_json:
@@ -209,7 +279,9 @@ def _cmd_show(ctx: _Ctx) -> int:
     if t.links:
         lines.append("links: " + ", ".join(t.links))
     lines += [f"  {e.at} ({e.session}) {e.text}" for e in t.log]
-    ctx.emit(dataclasses.asdict(t), "\n".join(lines))
+    skipped = asks.skipped_answers(t)
+    lines += [f"skipped answer (by {x.by}, for {x.ask}, which had closed): {x.answer}" for x in skipped]
+    ctx.emit({**dataclasses.asdict(t), "skipped": [dataclasses.asdict(x) for x in skipped]}, "\n".join(lines))
     return 0
 
 
@@ -295,7 +367,10 @@ def _cmd_take(ctx: _Ctx) -> int:
     if code == 3:
         ctx.out(f"Take refused: {t.id} was taken by another session first")
         return 3
-    ctx.emit({"id": t.id, "synced": ctx.synced}, f"Took {t.id}")
+    now = _applied(ctx, t.id)
+    waiting = len(asks.open_asks(now)) if now is not None and now.status == "blocked" else 0
+    ctx.emit({"id": t.id, "synced": ctx.synced, **({"blocked_on_asks": waiting} if waiting else {})},
+             f"Took {t.id}" + (f" (still blocked on {waiting} open ask(s); answer them to continue)" if waiting else ""))
     ctx.tail()
     return code
 
@@ -336,20 +411,46 @@ def _is_goal_cmd(ctx: _Ctx, qlog, *ids) -> bool:
     return goal
 
 
+def _local_asks(ctx: _Ctx) -> list:
+    """The asks open on the addressed quest in the caller's own view, read before any fetch."""
+    local = sync.read_local(ctx.ref)
+    t = local.tickets.get(ctx.args.id) if local else None
+    return asks.open_asks(t) if t else []
+
+
+def _set_status(ctx: _Ctx, seen: list[str], status: str) -> int | None:
+    """Submit the status change, carrying the asks open in the view it was made from; the exit
+    code 3 when it is refused (reported here), else None."""
+    fields = {"force": True} if ctx.args.force else {}
+    op = ctx.op("set_status", id=ctx.args.id, status=status, seen_asks=seen, **fields)
+    ctx.submit(op)
+    own = ctx.refusal(op)
+    if own is None:
+        return None
+    ctx.emit({"id": ctx.args.id, "refused": True, "error": own}, f"quest: {own}")
+    return 3
+
+
 def _cmd_status(ctx: _Ctx) -> int:
+    seen = [a.id for a in _local_asks(ctx)]
     qlog, _ = ctx.load()
     _need_quest(qlog, ctx.args.id)
-    code = ctx.submit(ctx.op("set_status", id=ctx.args.id, status=ctx.args.status))
+    refused = _set_status(ctx, seen, ctx.args.status)
+    if refused:
+        return refused
     ctx.emit({"id": ctx.args.id, "synced": ctx.synced}, f"Updated {ctx.args.id}")
     ctx.tail()
-    return code
+    return 0
 
 
 def _cmd_done(ctx: _Ctx) -> int:
+    seen = [a.id for a in _local_asks(ctx)]
     qlog, _ = ctx.load()
     _need_quest(qlog, ctx.args.id)
     t = qlog.tickets.get(ctx.args.id) if qlog else None
-    code = ctx.submit(ctx.op("set_status", id=ctx.args.id, status="done"))
+    refused = _set_status(ctx, seen, "done")
+    if refused:
+        return refused
     parent = qlog.tickets.get(t.parent) if t is not None and t.parent else None
     back = parent if parent is not None and parent.status != "done" else None
     obj = {"id": ctx.args.id, "synced": ctx.synced}
@@ -359,7 +460,7 @@ def _cmd_done(ctx: _Ctx) -> int:
         text += f"\nBack to: {back.id} {back.title}  (run: quest take {back.id})"
     ctx.emit(obj, text)
     ctx.tail()
-    return code
+    return 0
 
 
 def _simple_write(name: str, msg: str, **fields_from_args):
@@ -384,6 +485,128 @@ def _move_to(a) -> str | dict:
     return a.to or ({"before": a.before} if a.before else {"after": a.after})
 
 
+def _applied(ctx: _Ctx, tid: str):
+    """The ticket as the submit left it: the checkout holds the tip with the journal applied."""
+    qlog = ctx.load_local()
+    return qlog.tickets.get(tid) if qlog else None
+
+
+def _cmd_ask(ctx: _Ctx) -> int:
+    a = ctx.args
+    seen = [x.id for x in _local_asks(ctx)]  # only these are superseded; an ask that arrived since stays open
+
+    def build(t):
+        try:
+            batch = asks.ask_ops(t, a.asker, a.consent, a.question, store.now_iso(), ctx.session or "cli", seen)
+        except asks.NotAskable as e:
+            raise _Fail(str(e), 2) from e
+        return batch, any(x.id in seen for x in asks.open_asks(t))
+
+    replaced, fetched, _ = ctx.submit_built(build)
+    t = _applied(ctx, a.id)
+    blocked = t is not None and t.status == "blocked"
+    note = "" if fetched else " (offline)"
+    if not blocked:  # the quest was finished elsewhere first; the ask is only a note
+        note += f" (not blocked: quest is {t.status if t else 'unknown'})"
+    ctx.emit({"id": a.id, "replaced": replaced, "blocked": blocked, "synced": ctx.synced}, f"Asked {a.id}{note}")
+    ctx.tail()
+    return 0
+
+
+def _describe(open_now) -> str:
+    return "; ".join(f'{x.id} "{x.question}"' for x in open_now) or "none"
+
+
+def _cmd_answer(ctx: _Ctx) -> int:
+    a = ctx.args
+    if a.ask_at is not None and not asks.is_ask_id(a.ask_at):
+        raise _Usage("--ask-at takes an ask id from `quest inbox` (<timestamp>#<hash>)")
+
+    named = a.ask_at if a.ask_at is not None else _seen_ask(ctx)
+    if named is None:
+        raise _Fail(f"{a.id}: no open ask in your local view; run `quest inbox --sync` to refresh it, "
+                    f"or pass --ask-at", 3)
+
+    def build(t):
+        open_now = asks.open_asks(t)
+        target = next((x for x in open_now if x.id == named), None)
+        if target is None and a.ask_at is None and not open_now:
+            return [], None  # the ask the answerer saw was answered elsewhere: nothing left to do
+        if target is None:
+            raise _Fail(f"{t.id}: that ask is no longer open (open: {_describe(open_now)}); nothing answered", 3)
+        batch = asks.answer_ops(t, target.id, a.by, a.answer, store.now_iso(), ctx.session or "cli")
+        return batch, (target, batch[0], t.status)
+
+    info, fetched, sent = ctx.submit_built(build)
+    note = "" if fetched else " (offline)"
+    if not sent:
+        ctx.emit({"id": a.id, "restored": None, "answered": False, "fetched": fetched},
+                 f"No open ask on {a.id}; nothing changed{note}")
+        return 0
+    target, op, before = info
+    t = _applied(ctx, a.id)
+    outcome = ops.answer_outcome(t, op) if t else None
+    if outcome != "answered":
+        why = (f"{target.id} closed before the answer landed; it is kept as a skipped answer on {a.id} "
+               f"(see quest inbox)" if outcome == "skipped" else "the answer did not land")
+        ctx.emit({"id": a.id, "restored": None, "answered": False, "skipped": outcome == "skipped",
+                  "fetched": fetched}, f"Not applied: {why}")
+        return 3
+    restored = t.status if before == "blocked" and t.status != "blocked" else None
+    ctx.emit({"id": a.id, "restored": restored, "answered": True, "question": target.question,
+              "consent": target.consent, "fetched": fetched, "synced": ctx.synced},
+             f'Answered {a.id}: "{target.question}" ({asks.kind(target.consent)}){note}')
+    ctx.tail()
+    return 0
+
+
+def _seen_ask(ctx: _Ctx) -> str | None:
+    """The id of the one open ask the answerer's own view shows, read before any fetch.
+
+    A bare answer carries it, so an ask that replaced it since is refused, not answered by mistake.
+    """
+    seen = _local_asks(ctx)
+    if len(seen) > 1:
+        raise _Fail(f"{ctx.args.id} has several open asks; pass --ask-at with one of: {_describe(seen)}", 2)
+    return seen[0].id if seen else None
+
+
+def _read_log(ref, broken: set[str]):
+    try:
+        return sync.read_local(ref)
+    except Exception:  # one unreadable log must not hide the others
+        broken.add(ref.key)
+        return None
+
+
+def _sync_for_inbox(ref) -> None:
+    name = locate.alias(ref.key)
+    try:
+        res = sync.sync(ref)
+    except Exception:  # busy, unreachable or broken: the log stays flagged by its age
+        print(f"warning: {name}: not synced", file=sys.stderr)
+        return
+    _report_sync(res, f"{name}: ")
+    if res.too_new:
+        print(f"warning: {name}: {store.too_new_message(res.too_new)}", file=sys.stderr)
+    if not res.fetched:
+        print(f"warning: {name}: not synced", file=sys.stderr)
+
+
+def _cmd_inbox(ctx: _Ctx) -> int:
+    refs = locate.configured_refs()
+    if ctx.args.sync_first:
+        for ref in refs:
+            _sync_for_inbox(ref)
+    broken: set[str] = set()
+    logs = [(ref, _read_log(ref, broken), sync.last_sync(ref)) for ref in refs]
+    sessions = views.load_sessions(locate.state_dir())
+    now = datetime.now(timezone.utc)
+    box = inbox.collect(logs, sessions, now, frozenset(broken))
+    ctx.emit(box, inbox.render_text(box, now))
+    return 0
+
+
 def _cmd_move(ctx: _Ctx) -> int:
     """Reorder a quest within its main quest, or (with `main move`) a main quest; --main hands off."""
     a = ctx.args
@@ -393,9 +616,9 @@ def _cmd_move(ctx: _Ctx) -> int:
     goal = _is_goal_cmd(ctx, qlog, a.id, a.before or a.after)
     op = ctx.op("move_goal" if goal else "move_ticket", id=a.id, to=_move_to(a))
     code = ctx.submit(op)
-    own = [w for w in ctx.warnings if isinstance(w, ops.Rejected) and w.op == op]
+    own = ctx.refusal(op)
     if own:  # refused when applied; other warnings (push trouble) are not this move failing
-        ctx.emit({"id": a.id, "error": str(own[0]), "synced": ctx.synced}, f"quest: {own[0]}")
+        ctx.emit({"id": a.id, "error": own, "synced": ctx.synced}, f"quest: {own}")
         return 1
     after = ctx.load_local() or qlog
 
@@ -497,6 +720,7 @@ def _cmd_main(ctx: _Ctx) -> int:
 _COMMANDS = {
     "log": _cmd_log, "html": _cmd_html, "show": _cmd_show, "next": _cmd_next, "sync": _cmd_sync,
     "add": _cmd_add, "take": _cmd_take, "note": _cmd_note, "main": _cmd_main, "move": _cmd_move, "retitle": _cmd_retitle, "side": _cmd_side, "done": _cmd_done,
+    "ask": _cmd_ask, "answer": _cmd_answer,
     "drop": _simple_write("release", "Dropped {id}"),
     "status": _cmd_status,
     "link": _simple_write("add_link", "Linked {id}", link="link"),
@@ -506,10 +730,26 @@ _COMMANDS = {
 def _run(argv: list[str], cwd: Path) -> int:
     args = _parser().parse_args(argv)
     ctx = _Ctx(args, cwd)
+    if args.repo is not None and args.cmd in ("init", "migrate"):
+        raise _Usage("--repo does not apply to init or migrate; run it from the repo itself")
+    if args.repo is not None and args.cmd == "inbox":
+        raise _Usage("--repo does not apply to inbox; it lists every configured repo")
     if args.cmd == "init":
         return _cmd_init(ctx)
     if args.cmd == "migrate":
         return _cmd_migrate(ctx)
+    if args.cmd == "inbox":
+        return _cmd_inbox(ctx)
+    if args.repo is not None:
+        try:
+            ctx.ref = locate.resolve_key(args.repo)
+        except locate.UnknownKey as e:
+            if e.matches:
+                print(f"quest: ambiguous repo key: {e.name}; matches: {', '.join(e.matches)}")
+            else:
+                print(f"quest: unknown repo key: {e.name}; configured: {', '.join(e.keys) or 'none'}")
+            return 2
+        return _COMMANDS[args.cmd](ctx)
     if args.cmd == "sync":
         key = locate.repo_key(cwd)
         if key is not None:

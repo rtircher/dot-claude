@@ -1,14 +1,21 @@
 """Journaled quest log operations. Replayable onto any tip; no git, no network."""
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
-from quests import store, views
+from quests import asks, store, views
 from quests.store import Goal, LogEntry, Owner, Ticket
 
 
+def entry_for(op: dict, text: str) -> LogEntry:
+    """The log entry an op writes for text; the session is as stored, so replays compare equal."""
+    return LogEntry(op["at"], store.clean_session(op["session"]), text)
+
+
 def _log(t: Ticket, op: dict, text: str) -> None:
-    entry = LogEntry(op["at"], op["session"], text)
+    """Append the note unless an identical entry exists."""
+    entry = entry_for(op, text)
     if entry not in t.log:
         t.log.append(entry)
 
@@ -21,6 +28,8 @@ _REQUIRED = {
     "release": ("id",),
     "set_status": ("id", "status"),
     "note": ("id", "text"),
+    "ask": ("id", "text"),
+    "answer": ("id", "ask", "by", "text"),
     "add_link": ("id", "link"),
     "set_goal": ("id", "goal"),
     "retitle_ticket": ("id", "title"),
@@ -31,6 +40,8 @@ _REQUIRED = {
 RANK_STEP = 1000
 # The first rank written needs log format 2; older clients would drop the key on rewrite.
 RANK_FORMAT = 2
+# The first ask written needs log format 3; older clients replay without the ask rules.
+ASK_FORMAT = 3
 _OWNER_KEYS = ("session", "label", "claimed_at")
 
 
@@ -39,18 +50,25 @@ def _owner(d: dict) -> Owner:
 
 
 class Rejected(str):
-    """A warning that says the op itself was refused (a move), with the op for the caller to match."""
+    """A warning that says the op itself was refused, with the op for the caller to match.
 
-    def __new__(cls, text: str, op: dict):
+    `ask` marks a refusal made because of an open or unseen ask."""
+
+    def __new__(cls, text: str, op: dict, ask: bool = False):
         self = super().__new__(cls, text)
         self.op = op
+        self.ask = ask
         return self
+
+
+class AskRefusal(str):
+    """A handler's refusal of an op because of the asks on the quest."""
 
 
 def apply_op(root: Path, op: dict) -> list[str]:
     res = _apply(Path(root), op)
-    if str(op.get("op", "")).startswith("move_"):
-        res = [Rejected(w, op) for w in res]  # a move has no warnings but refusals
+    if str(op.get("op", "")).startswith("move_") or op.get("op") == "set_status":
+        res = [Rejected(w, op, isinstance(w, AskRefusal)) for w in res]  # these ops have no warnings but refusals
     return res
 
 
@@ -106,9 +124,9 @@ def _with_ticket(fn):
         t = qlog.tickets.get(op["id"])
         if t is None:
             return [f"{op['op']}: unknown ticket {op['id']}"]
-        before = t.updated
+        before = copy.deepcopy(t)
         warnings = fn(t, op)
-        if warnings and t.updated == before:
+        if warnings and t == before:
             return warnings  # rejected without any change
         store.write_ticket(root, t)
         return warnings
@@ -132,8 +150,8 @@ def _claim(t, op, seq):
     else:
         new.seq = seq
     t.owner = new
-    if t.status in ("todo", "blocked"):
-        t.status = "in_progress"
+    if t.status == "todo" or (t.status == "blocked" and not asks.open_asks(t)):
+        t.status = "in_progress"  # a quest with an open ask stays blocked until it is answered
     t.updated = op["at"]
     return []
 
@@ -154,6 +172,19 @@ def _release(t, op):
 
 @_with_ticket
 def _set_status(t, op):
+    """Move the quest. An open ask keeps it blocked, as for a claim. A forced change closes only the
+    asks its author saw (`seen_asks`) and is refused whole when another ask is open."""
+    open_now = asks.open_asks(t) if op["status"] != "blocked" else []
+    if open_now and not op.get("force"):
+        return [AskRefusal(f"status change on {t.id} refused: it has {len(open_now)} open ask(s); "
+                           f"answer them (quest answer) or pass --force")]
+    unseen = [a for a in open_now if a.id not in op.get("seen_asks", [])]
+    if unseen:
+        listed = "; ".join(f'{a.id} "{a.question}"' for a in unseen)
+        return [AskRefusal(f"forced status change on {t.id} refused: it would close ask(s) not seen when it was "
+                           f"made: {listed}; read them in quest inbox, then retry")]
+    for a in open_now:
+        _log(t, op, asks.format_answer(a.id, "status", f"closed by status {op['status']}"))
     t.status = op["status"]
     if t.status in ("done", "dropped"):
         t.owner = None
@@ -163,8 +194,65 @@ def _set_status(t, op):
 
 @_with_ticket
 def _note(t, op):
-    _log(t, op, op["text"])
+    _log(t, op, asks.plain_note(op["text"]))
     t.updated = op["at"]
+    return []
+
+
+def _ask_handler(root, qlog, op):
+    res = _with_ticket(_ask)(root, qlog, op)
+    if not res and store.log_format(qlog.meta) < ASK_FORMAT:
+        store.write_meta(root, {**qlog.meta, "format": ASK_FORMAT})
+    return res
+
+
+def _ask(t, op):
+    """File the ask; the quest blocks while it is open, so a replay behind its answer blocks nothing."""
+    _log(t, op, op["text"])
+    if t.status in asks.ASKABLE and entry_for(op, op["text"]) in [a.entry for a in asks.open_asks(t)]:
+        t.status = "blocked"
+    t.updated = op["at"]
+    return []
+
+
+def refusal_note(refused: "Rejected") -> dict:
+    """The note op that replaces a refused op in the journal, so the refusal stays in the quest log."""
+    op = refused.op
+    return {"op": "note", "id": op.get("id", ""), "at": op.get("at") or store.now_iso(),
+            "session": op.get("session") or "cli", "text": str(refused)}
+
+
+def _answer_notes(op: dict) -> tuple[str, str]:
+    """The notes an answer op writes: as an answer, and as a skipped answer."""
+    return (asks.format_answer(op["ask"], op["by"], op["text"]),
+            asks.format_answer(op["ask"], op["by"], op["text"], asks.SKIPPED_TAG))
+
+
+def answer_outcome(t: Ticket, op: dict) -> str | None:
+    """How an answer op landed on t: "answered", "skipped", or None when it has not."""
+    answered, skipped = _answer_notes(op)
+    if entry_for(op, answered) in t.log:
+        return "answered"
+    return "skipped" if entry_for(op, skipped) in t.log else None
+
+
+@_with_ticket
+def _answer(t, op):
+    """Close the ask the answer names. Naming an ask that has closed keeps the answer as a skipped note.
+
+    The quest leaves `blocked` only when this answer closes the last open ask.
+    """
+    if answer_outcome(t, op):
+        return []  # a replay of an answer that already landed
+    answered, skipped = _answer_notes(op)
+    target = next((a for a in asks.open_asks(t) if a.id == op["ask"]), None)
+    t.updated = op["at"]
+    if target is None:
+        _log(t, op, skipped)
+        return [f"answer on {t.id} for {op['ask']} was kept as a skipped note: that ask had already closed"]
+    _log(t, op, answered)
+    if t.status == "blocked" and not asks.open_asks(t):
+        t.status = asks.restore_target(target.prior, t.owner)
     return []
 
 
@@ -309,6 +397,8 @@ _HANDLERS = {
     "release": _release,
     "set_status": _set_status,
     "note": _note,
+    "ask": _ask_handler,
+    "answer": _answer,
     "add_link": _add_link,
     "set_goal": _set_goal,
     "retitle_ticket": _retitle_ticket,

@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -5,11 +6,13 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from quests import ops, store, sync
+from quests import asks, ops, store, sync
 from quests.locate import QuestsRef
+
 from tests import gitfixture as gf
 
 T = "2026-10-18T09:00:00Z"
@@ -22,6 +25,16 @@ def ticket_op(tid, session="s1"):
 
 def note_op(tid, text, session="s1", at=T):
     return {"op": "note", "at": at, "session": session, "id": tid, "text": text}
+
+
+def hook_op(tid, question, session="s1", at=T):
+    """What a hook spools: an ask."""
+    return {"op": "ask", "at": at, "session": session, "id": tid,
+            "text": asks.format_ask("coordinator", "todo", "unknown", question)}
+
+
+def hook_note(question):
+    return asks.format_ask("coordinator", "todo", "unknown", question)
 
 
 class SyncTest(unittest.TestCase):
@@ -384,6 +397,282 @@ class SyncTest(unittest.TestCase):
         self.assertIn("BatchMode=yes", env["GIT_SSH_COMMAND"])
         os.environ["GIT_SSH_COMMAND"] = "ssh -i custom"
         self.assertEqual(gitutil.git_env()["GIT_SSH_COMMAND"], "ssh -i custom")
+
+    def _spool_file(self):
+        return self.state / "journal" / "example-com-acme-widgets.hooks.jsonl"
+
+    def _spool_lines(self):
+        return [ln for ln in self._spool_file().read_text().splitlines() if ln.strip()]
+
+    def test_spool_append_does_not_take_the_log_lock(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        with sync.lock_slug(sync.slug(self.ref.key)):
+            sync.spool_append(self.ref, [hook_op("t-1", "from a hook")])
+        self.assertEqual(len(self._spool_lines()), 1)
+
+    def test_sync_drains_the_spool_onto_the_remote(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        sync.spool_append(self.ref, [hook_op("t-1", "from a hook")])
+        self.assertTrue(sync.sync(self.ref).synced)
+        tickets, _ = self.remote_tickets()
+        self.assertEqual(tickets["t-1"].log[-1].text, hook_note("from a hook"))
+        self.assertEqual(self._spool_lines(), [])
+
+    def test_op_spooled_during_push_survives(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        early = hook_op("t-1", "early")
+        late = hook_op("t-1", "late", at="2026-10-18T09:05:00Z")
+        sync.spool_append(self.ref, [early])
+        real = sync.run_git
+
+        def racing(args, cwd, timeout=None):
+            if args[0] == "push":
+                sync.spool_append(self.ref, [late])
+            return real(args, cwd, timeout)
+
+        with mock.patch.object(sync, "run_git", racing):
+            self.assertTrue(sync.sync(self.ref).synced)
+        self.assertEqual([json.loads(ln) for ln in self._spool_lines()], [late])
+        self.assertTrue(sync.sync(self.ref).synced)
+        texts = [e.text for e in self.remote_tickets()[0]["t-1"].log]
+        self.assertIn(hook_note("late"), texts)
+
+    def test_submit_journals_behind_the_spool(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        sync.spool_append(self.ref, [hook_op("t-1", "from a hook")])
+        sync.submit(self.ref, note_op("t-1", "from a command", at="2026-10-18T09:05:00Z"))
+        texts = [e.text for e in self.remote_tickets()[0]["t-1"].log]
+        self.assertEqual(texts[-2:], [hook_note("from a hook"), "from a command"])
+
+    def test_read_local_overlays_journal_and_spool(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        sync._append_journal(self.ref, [note_op("t-1", "from a command", at="2026-10-18T09:01:00Z")])
+        sync.spool_append(self.ref, [hook_op("t-1", "from a hook", at="2026-10-18T09:02:00Z")])
+        log = sync.read_local(self.ref)
+        self.assertEqual([e.text for e in log.tickets["t-1"].log][-2:], ["from a command", hook_note("from a hook")])
+        status = gf.git(sync.checkout_dir(self.ref), "status", "--porcelain").stdout
+        self.assertEqual(status.strip(), "")
+
+    def _three(self):
+        ops_ = [ticket_op(f"t-{i}") for i in (1, 2, 3)]
+        for i, op in enumerate(ops_):
+            op["at"] = f"2026-10-18T09:0{i}:00Z"
+        sync.submit(self.ref, ops_)
+
+    def _move_down(self, tid="t-1"):
+        return {"op": "move_ticket", "at": "2026-10-18T10:00:00Z", "session": "s1", "id": tid, "to": "down"}
+
+    def _order(self, log):
+        return [t.id for t in sorted(log.tickets.values(), key=store.ticket_key)]
+
+    def test_read_local_after_offline_sync_applies_each_op_once(self):
+        self._three()
+        base = self._order(sync.read_local(self.ref))
+        away = self.remote.rename(self.tmp / "away.git")
+        try:
+            self.assertFalse(sync.submit(self.ref, self._move_down()).synced)
+        finally:
+            away.rename(self.remote)
+        self.assertEqual(self._order(sync.read_local(self.ref)), [base[1], base[0], base[2]])
+
+    def test_read_local_after_failed_push_applies_each_op_once(self):
+        self._three()
+        base = self._order(sync.read_local(self.ref))
+        real = sync.run_git
+
+        def failing(args, cwd, timeout=None):
+            if args[0] == "push":
+                return subprocess.CompletedProcess(args, 1, "", "remote hung up")
+            return real(args, cwd, timeout)
+
+        with mock.patch.object(sync, "run_git", failing):
+            self.assertFalse(sync.submit(self.ref, self._move_down()).synced)
+        self.assertEqual(self._order(sync.read_local(self.ref)), [base[1], base[0], base[2]])
+
+    def test_read_local_none_when_tracking_ref_is_gone(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        gf.git(sync.checkout_dir(self.ref), "update-ref", "-d", "refs/remotes/origin/claude/quests")
+        self.assertIsNone(sync.read_local(self.ref))
+
+    def test_op_in_journal_and_spool_is_applied_once(self):
+        self._three()
+        sync.spool_append(self.ref, [hook_op("t-1", "twice")])
+        journal = self.state / "journal" / "example-com-acme-widgets.jsonl"
+        journal.write_text(json.dumps(hook_op("t-1", "twice")) + "\n")
+        texts = [e.text for e in sync.read_local(self.ref).tickets["t-1"].log]
+        self.assertEqual(texts.count(hook_note("twice")), 1)
+
+    def test_read_local_keeps_an_op_a_sync_acknowledges_mid_read(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        real = sync.run_git
+
+        def failing(args, cwd, timeout=None):
+            if args[0] == "push":
+                return subprocess.CompletedProcess(args, 1, "", "remote hung up")
+            return real(args, cwd, timeout)
+
+        with mock.patch.object(sync, "run_git", failing):
+            sync.submit(self.ref, note_op("t-1", "acked"))
+
+        def racing(args, cwd, timeout=None):
+            result = real(args, cwd, timeout)
+            if args[0] == "archive":
+                with mock.patch.object(sync, "run_git", real):
+                    self.assertTrue(sync.sync(self.ref).synced)
+            return result
+
+        with mock.patch.object(sync, "run_git", racing):
+            log = sync.read_local(self.ref)
+        self.assertIn("acked", [e.text for e in log.tickets["t-1"].log])
+
+    def test_a_refused_status_change_is_replaced_by_a_note_in_the_journal(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        sync.submit(self.ref, {"op": "ask", "at": "2026-10-18T09:01:00Z", "session": "s1", "id": "t-1",
+                               "text": asks.format_ask("coordinator", "todo", "yes", "Push?")})
+        done = {"op": "set_status", "at": "2026-10-18T09:02:00Z", "session": "s1", "id": "t-1", "status": "done"}
+        sync._append_journal(self.ref, [done])
+        away = self.remote.rename(self.tmp / "away.bare")
+        try:
+            res = sync.sync(self.ref)
+        finally:
+            away.rename(self.remote)
+        self.assertTrue([w for w in res.warnings if isinstance(w, ops.Rejected) and w.op == done])
+        path = self.state / "journal" / "example-com-acme-widgets.jsonl"
+        journal = [json.loads(ln) for ln in path.read_text().splitlines()]
+        self.assertEqual([(o["op"], o["id"]) for o in journal], [("note", "t-1")])
+        self.assertIn("refused", journal[0]["text"])
+        self.assertTrue(sync.sync(self.ref).synced)
+        t = self.remote_tickets()[0]["t-1"]
+        self.assertEqual(t.status, "blocked")
+        self.assertIn("refused", t.log[-1].text)
+        self.assertEqual(path.read_text(), "")
+
+    def _asked_t1(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        sync.submit(self.ref, {"op": "ask", "at": "2026-10-18T09:01:00Z", "session": "s1", "id": "t-1",
+                               "text": asks.format_ask("coordinator", "todo", "yes", "Push?")})
+        return self.state / "journal" / "example-com-acme-widgets.jsonl"
+
+    def test_a_refusal_in_the_middle_of_the_journal_keeps_its_neighbours_in_order(self):
+        path = self._asked_t1()
+        a = note_op("t-1", "first", at="2026-10-18T09:02:00Z")
+        done = {"op": "set_status", "at": "2026-10-18T09:03:00Z", "session": "s1", "id": "t-1", "status": "done"}
+        b = note_op("t-1", "last", at="2026-10-18T09:04:00Z")
+        sync._append_journal(self.ref, [a, done, b])
+        away = self.remote.rename(self.tmp / "away.bare")
+        try:
+            res = sync.sync(self.ref)
+        finally:
+            away.rename(self.remote)
+        self.assertEqual(len([w for w in res.warnings if isinstance(w, ops.Rejected)]), 1)
+        journal = [json.loads(ln) for ln in path.read_text().splitlines()]
+        self.assertEqual([(o["op"], o["at"]) for o in journal],
+                         [("note", a["at"]), ("note", done["at"]), ("note", b["at"])])
+        self.assertEqual([o["text"] for o in journal][::2], ["first", "last"])
+
+    def test_the_op_a_submit_itself_had_refused_is_dropped_not_noted(self):
+        path = self._asked_t1()
+        done = {"op": "set_status", "at": "2026-10-18T09:02:00Z", "session": "s1", "id": "t-1", "status": "done"}
+        res = sync.submit(self.ref, done)
+        self.assertTrue([w for w in res.warnings if isinstance(w, ops.Rejected) and w.op == done])
+        self.assertEqual(path.read_text(), "")
+        self.assertNotIn("refused", " ".join(e.text for e in self.remote_tickets()[0]["t-1"].log))
+
+    def test_only_an_ask_refusal_becomes_a_note(self):
+        path = self._asked_t1()
+        bad = {"op": "set_status", "at": "2026-10-18T09:02:00Z", "session": "s1", "id": "t-1", "status": "nope"}
+        sync._append_journal(self.ref, [bad])
+        away = self.remote.rename(self.tmp / "away.bare")
+        try:
+            sync.sync(self.ref)
+        finally:
+            away.rename(self.remote)
+        self.assertEqual([json.loads(ln)["op"] for ln in path.read_text().splitlines()], ["set_status"])
+
+    def test_a_journal_rewrite_that_fails_keeps_the_old_journal(self):
+        path = self._asked_t1()
+        sync._append_journal(self.ref, [note_op("t-1", "pending")])
+        before = path.read_text()
+        with mock.patch.object(sync.os, "replace", side_effect=OSError("killed")), self.assertRaises(OSError):
+            sync._rewrite_journal(self.ref, [note_op("t-1", "other")])
+        self.assertEqual(path.read_text(), before)
+
+    def test_spool_append_refuses_non_replayable_ops(self):
+        for op in (self._move_down(), note_op("t-1", "x")):
+            with self.assertRaises(ValueError):
+                sync.spool_append(self.ref, [op])
+        self.assertFalse(self._spool_file().exists())
+
+    def test_spool_append_after_a_torn_line_keeps_the_new_op(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        self._spool_file().write_text('{"op": "no')
+        sync.spool_append(self.ref, [hook_op("t-1", "after torn")])
+        self.assertTrue(sync.sync(self.ref).synced)
+        self.assertEqual(self.remote_tickets()[0]["t-1"].log[-1].text, hook_note("after torn"))
+
+    def test_submit_after_a_torn_spool_keeps_the_new_op(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        self._spool_file().write_text('{"op": "no')
+        self.assertTrue(sync.submit(self.ref, note_op("t-1", "after torn")).synced)
+        self.assertEqual(self.remote_tickets()[0]["t-1"].log[-1].text, "after torn")
+
+    def test_invalid_utf8_in_journal_does_not_break_sync(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        journal = self.state / "journal" / "example-com-acme-widgets.jsonl"
+        journal.write_bytes(b"\xff\xfe not json\n" + json.dumps(note_op("t-1", "ok")).encode() + b"\n")
+        res = sync.sync(self.ref)
+        self.assertTrue(res.synced)
+        self.assertTrue(any("unreadable" in w for w in res.warnings))
+        self.assertEqual(self.remote_tickets()[0]["t-1"].log[-1].text, "ok")
+
+    def test_read_local_skips_the_overlay_on_a_newer_format(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        sync.spool_append(self.ref, [hook_op("t-1", "pending")])
+        with mock.patch.object(store, "FORMAT", 0):
+            log = sync.read_local(self.ref)
+        self.assertNotIn(hook_note("pending"), [e.text for e in log.tickets["t-1"].log])
+
+    def test_read_local_does_not_create_the_spool(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        self.assertFalse(self._spool_file().exists())
+        sync.read_local(self.ref)
+        self.assertFalse(self._spool_file().exists())
+
+    def test_read_local_none_on_an_unsafe_or_unsupported_extract(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        for err in (sync.tarfile.TarError("x"), TypeError("filter")):
+            with mock.patch.object(sync.tarfile.TarFile, "extractall", side_effect=err):
+                self.assertIsNone(sync.read_local(self.ref))
+
+    def test_last_sync_ignores_a_failed_fetch(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        marker = self.state / "journal" / "example-com-acme-widgets.synced"
+        os.utime(marker, (1000, 1000))
+        away = self.remote.rename(self.tmp / "away.git")
+        try:
+            self.assertFalse(sync.sync(self.ref).synced)
+        finally:
+            away.rename(self.remote)
+        self.assertEqual(sync.last_sync(self.ref).timestamp(), 1000)
+
+    def test_read_local_none_before_first_fetch(self):
+        self.assertIsNone(sync.read_local(self.ref))
+
+    def test_submit_accepts_a_list(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        res = sync.submit(self.ref, [note_op("t-1", "one"), note_op("t-1", "two", at="2026-10-18T09:01:00Z")])
+        self.assertTrue(res.synced)
+        self.assertTrue(res.fetched)
+        _, view = self.remote_tickets()
+        subjects = gf.git(view, "log", "--format=%s").stdout.splitlines()
+        self.assertEqual(subjects.count("quests: note t-1"), 2)
+
+    def test_last_sync_none_until_a_fetch_then_the_marker_mtime(self):
+        self.assertIsNone(sync.last_sync(self.ref))
+        sync.submit(self.ref, ticket_op("t-1"))
+        marker = self.state / "journal" / "example-com-acme-widgets.synced"
+        os.utime(marker, (1000, 1000))
+        self.assertEqual(sync.last_sync(self.ref), datetime.fromtimestamp(1000, timezone.utc))
 
 
 if __name__ == "__main__":

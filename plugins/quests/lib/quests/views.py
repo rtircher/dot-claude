@@ -6,9 +6,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from quests.store import QuestLog, Ticket, too_new_message, log_format, FORMAT, ticket_key
+from quests import store
+from quests.store import (
+    FORMAT,
+    QuestLog,
+    Ticket,
+    log_format,
+    ticket_key,
+    too_new_message,
+)
 
-_FMT = "%Y-%m-%dT%H:%M:%SZ"
 IDLE_AFTER = timedelta(minutes=15)
 LOCAL_STALE_AFTER = timedelta(hours=2)
 REMOTE_STALE_AFTER = timedelta(hours=24)
@@ -24,14 +31,24 @@ class SessionState:
     last_seen: str
 
 
-def _parse(ts: str) -> datetime:
+def parse_ts(ts: str) -> datetime | None:
+    """A log timestamp as an aware datetime, or None when it does not parse."""
     try:
-        return datetime.strptime(ts, _FMT).replace(tzinfo=timezone.utc)
+        return datetime.strptime(ts, store.TS_FMT).replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
-        return datetime.min.replace(tzinfo=timezone.utc)
+        return None
 
 
-def load_sessions(state_dir: Path, repo_key: str) -> dict[str, SessionState]:
+def format_ts(ts: datetime) -> str:
+    return ts.astimezone(timezone.utc).strftime(store.TS_FMT)
+
+
+def _parse(ts: str) -> datetime:
+    return parse_ts(ts) or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def load_sessions(state_dir: Path) -> dict[str, SessionState]:
+    """Every session heartbeating on this machine; a session may claim in any repo's log."""
     out: dict[str, SessionState] = {}
     sdir = Path(state_dir) / "sessions"
     if not sdir.is_dir():
@@ -39,8 +56,6 @@ def load_sessions(state_dir: Path, repo_key: str) -> dict[str, SessionState]:
     for p in sorted(sdir.glob("*.json")):
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
-            if d["repo_key"] != repo_key:
-                continue
             out[d["session"]] = SessionState(
                 d["session"], d["label"], d["where"], d["state"], d["last_seen"]
             )
@@ -71,10 +86,15 @@ def _latest(tickets: list[Ticket]) -> Ticket:
     return max(tickets, key=lambda t: (t.owner.claimed_at, t.owner.seq, t.id))
 
 
+def held_by(qlog, session: str) -> list[Ticket]:
+    """The in-progress tickets this session holds."""
+    return [t for t in qlog.tickets.values()
+            if t.owner is not None and t.owner.session == session and t.status == "in_progress"]
+
+
 def current_ticket(qlog, session: str) -> Ticket | None:
     """The in-progress ticket this session holds, by the same rule the summary uses for its chain."""
-    mine = [t for t in qlog.tickets.values()
-            if t.owner is not None and t.owner.session == session and t.status == "in_progress"]
+    mine = held_by(qlog, session)
     return _latest(mine) if mine else None
 
 

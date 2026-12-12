@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from quests import views
-from quests.store import QuestLog, Goal, LogEntry, Owner, Ticket
+from quests.store import Goal, LogEntry, Owner, QuestLog, Ticket
 from quests.views import SessionState
 
 NOW = datetime(2026, 10, 18, 12, 0, 0, tzinfo=timezone.utc)
@@ -246,15 +246,15 @@ class ViewsTest(unittest.TestCase):
             sd.mkdir()
             good = {"session": "s1", "label": "alice", "where": "local",
                     "repo_key": "k1", "state": "active", "last_seen": iso(1)}
-            other = dict(good, session="s2", repo_key="k2")
             (sd / "a.json").write_text(json.dumps(good))
-            (sd / "b.json").write_text(json.dumps(other))
-            (sd / "c.json").write_text("{not json")
-            (sd / "d.json").write_text(json.dumps({"session": "s5"}))
-            got = views.load_sessions(Path(d), "k1")
-            self.assertEqual(list(got), ["s1"])
+            (sd / "b.json").write_text(json.dumps(dict(good, session="s2", repo_key="k2")))
+            (sd / "c.json").write_text(json.dumps(dict(good, session="s3", repo_key=None)))
+            (sd / "d.json").write_text("{not json")
+            (sd / "e.json").write_text(json.dumps({"session": "s5"}))
+            got = views.load_sessions(Path(d))
+            self.assertEqual(sorted(got), ["s1", "s2", "s3"])
             self.assertEqual(got["s1"].label, "alice")
-            self.assertEqual(views.load_sessions(Path(d) / "nope", "k1"), {})
+            self.assertEqual(views.load_sessions(Path(d) / "nope"), {})
 
 
 if __name__ == "__main__":
