@@ -34,7 +34,8 @@ def isolated(tmp: Path, state_name: str = "state"):
     os.environ["GIT_CONFIG_GLOBAL"] = str(cfg)
     os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
     os.environ["HOME"] = str(tmp / "home")
-    for k in ("CLAUDE_QUESTS_REPO", "CLAUDE_BOARD_REPO", "BOARD_STATE_DIR", "GIT_SSH_COMMAND"):
+    for k in ("CLAUDE_QUESTS_REPO", "CLAUDE_BOARD_REPO", "BOARD_STATE_DIR", "GIT_SSH_COMMAND",
+              "WIP_EXEMPT", "CLAUDE_CODE_ENTRYPOINT"):
         os.environ.pop(k, None)
     try:
         yield state

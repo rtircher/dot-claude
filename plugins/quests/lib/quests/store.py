@@ -106,10 +106,18 @@ def now_iso() -> str:
 _TICKET_ID_RE = re.compile(r"\bt-[a-z0-9]{5}\b")
 
 
-def find_ticket_id(text: str) -> str | None:
-    """The first quest id written in text."""
-    m = _TICKET_ID_RE.search(text)
-    return m.group(0) if m else None
+def ticket_ids(text: str) -> list[str]:
+    """Every quest id written in text, in order."""
+    return _TICKET_ID_RE.findall(text)
+
+
+def first_usable_line(text: str) -> str:
+    """The first non-empty line that is not a slash command, whitespace collapsed; "" when none."""
+    for line in text.splitlines():
+        line = " ".join(line.split())
+        if line and not line.startswith("/"):
+            return line
+    return ""
 
 
 def new_id(prefix: str, existing: set[str]) -> str:

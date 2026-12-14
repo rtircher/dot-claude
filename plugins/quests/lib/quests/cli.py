@@ -777,6 +777,8 @@ def _run(argv: list[str], cwd: Path) -> int:
         raise _Usage("--repo does not apply to init or migrate; run it from the repo itself")
     if args.repo is not None and args.cmd == "inbox":
         raise _Usage("--repo does not apply to inbox; it lists every configured repo")
+    if args.repo is not None and args.cmd == "encumbrance":
+        raise _Usage("--repo does not apply to encumbrance; use --default-log for the log it files into")
     if args.cmd == "init":
         return _cmd_init(ctx)
     if args.cmd == "migrate":

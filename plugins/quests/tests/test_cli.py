@@ -1423,7 +1423,22 @@ class CliTest(unittest.TestCase):
         self.assertTrue((self.state / "encumbrance.alive").exists())
         self.assertIn("Encumbrance: on, 0/5 open", self.encumbrance("status")[1])
         self.assertEqual(self.encumbrance("disable")[0], 0)
-        self.assertIn("Encumbrance: off", self.encumbrance("status")[1])
+        self.assertIn("Encumbrance: off, 0/5 open", self.encumbrance("status")[1])
+
+    def test_encumbrance_toggling_keeps_cap_and_default_log(self):
+        self.init_same()
+        alias = locate.alias(locate.repo_key(self.repo))
+        self.encumbrance("enable", "--cap", "5", "--default-log", alias)
+        for cmd in ("disable", "enable"):
+            self.encumbrance(cmd)
+            state = json.loads(self.encumbrance("status", "--json")[1])
+            self.assertEqual((state["cap"], state["default_log"]), (5, alias), cmd)
+
+    def test_encumbrance_rejects_repo(self):
+        code, _, err = self.encumbrance("enable", "--repo", "code")
+        self.assertEqual(code, 1)
+        self.assertIn("--repo does not apply to encumbrance", err)
+        self.assertFalse((self.state / "settings.json").exists())
 
     def test_status_json_shape(self):
         self.init_same()
@@ -1433,6 +1448,11 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), {"enabled": True, "cap": 3, "open": 0, "sessions": [],
                                            "default_log": locate.alias(key), "default_key": key})
+        (self.state / "sessions").mkdir(parents=True)
+        (self.state / "sessions" / "s1.json").write_text(json.dumps(
+            {"session": "s1", "state": "active", "last_seen": store.now_iso()}), encoding="utf-8")
+        state = json.loads(self.encumbrance("status", "--json")[1])
+        self.assertEqual((state["open"], state["sessions"]), (1, ["s1"]))
 
     def test_enable_rejects_unknown_default_log(self):
         self.init_same()

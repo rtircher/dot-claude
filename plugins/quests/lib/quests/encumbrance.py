@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,14 +18,19 @@ OPEN_WINDOW = timedelta(hours=12)
 PRINT_ENTRYPOINTS = frozenset({"sdk-cli"})
 # The desktop app does not show hook stdout to the user, so the model relays the gate text.
 RELAY_VIA_MODEL = True
-ALIVE_FILE = "encumbrance.alive"  # its mtime says a plugin with Encumbrance ran here
+ALIVE_FILE = "encumbrance.alive"  # touched on each Encumbrance-enabled hook run; its mtime shows the feature is live here
 _KEY = "encumbrance"
 OVER_MSG = "Over-encumbered ({n}/{cap}). Filed as {id}: start anyway, or archive this session to leave it queued."
 UNFILED_MSG = "Over-encumbered ({n}/{cap}). Nothing could be filed: archive this session, or start anyway."
 TITLE_MAX = 80
 FALLBACK_TITLE = "Queued request from session {label}"
 _RELAY = " Tell the user verbatim: {msg}"
-_TOKEN_RE = re.compile(r"xox[a-z]-\S+|xapp-\S+|gh[pousr]_\S+|sk-\S+|AKIA[0-9A-Z]{16}|[A-Za-z0-9_-]{32,}")
+_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:xox[a-z]-\S+|xapp-\S+|gh[pousr]_\S+|sk-\S+|AKIA[0-9A-Z]{16})"
+    r"|[A-Za-z0-9_-]{32,}"
+    r"|(?<=://)[^\s/@:]+:[^\s/@]+(?=@)"  # URL userinfo
+    r"|(?i:(?<![a-z])(?:password|token|secret|key)=\S+)"
+)
 
 
 @dataclass
@@ -86,24 +92,19 @@ def touch_alive() -> None:
 
 
 def quest_passes(prompt: str, session: str, logs: list[QuestLog]) -> bool:
-    """The prompt's first line names a live quest that nobody else owns."""
-    tid = store.find_ticket_id(prompt.split("\n", 1)[0])
-    if tid is None:
-        return False
-    for qlog in logs:
-        t = qlog.tickets.get(tid)
-        if t is not None and t.status not in ("done", "dropped") and (t.owner is None or t.owner.session == session):
-            return True
+    """The prompt's first usable line names a live quest that nobody else owns."""
+    for tid in store.ticket_ids(store.first_usable_line(prompt)):
+        for qlog in logs:
+            t = qlog.tickets.get(tid)
+            if t is not None and t.status not in ("done", "dropped") and (t.owner is None or t.owner.session == session):
+                return True
     return False
 
 
 def title_from(prompt: str, label: str) -> str:
     """A quest title from the prompt's first usable line, with token-like runs redacted."""
-    for line in prompt.splitlines():
-        line = " ".join(line.split())
-        if line and not line.startswith("/"):
-            return _TOKEN_RE.sub("[redacted]", line)[:TITLE_MAX]
-    return FALLBACK_TITLE.format(label=label)
+    line = store.first_usable_line(prompt)
+    return _TOKEN_RE.sub("[redacted]", line)[:TITLE_MAX] if line else FALLBACK_TITLE.format(label=label)
 
 
 def file_quest(ref: QuestsRef, qlog: QuestLog | None, title: str, session: str) -> str:
@@ -147,7 +148,7 @@ def gate(prompt: str, session: str, cwd: Path, label: str, env: Mapping[str, str
     cfg = load_settings()
     if not cfg.enabled or is_exempt(env):
         return None
-    if store.find_ticket_id(prompt.split("\n", 1)[0]):
+    if store.ticket_ids(store.first_usable_line(prompt)):
         logs = [q for q in map(_read, locate.configured_refs()) if q is not None]
         if quest_passes(prompt, session, logs):
             return None
@@ -165,7 +166,7 @@ def gate(prompt: str, session: str, cwd: Path, label: str, env: Mapping[str, str
             return _reply(OVER_MSG.format(n=n, cap=cfg.cap, id=tid),
                           f"Encumbrance: this box is over its session cap ({n}/{cfg.cap}). The request was filed "
                           f"as {tid} in {where}. Do not begin the work until the user picks. If they say start "
-                          f"anyway, run `quest take {tid} --repo {where}` first.")
+                          f"anyway, run `quest take {tid} --repo {shlex.quote(ref.key)}` first.")
     return _reply(UNFILED_MSG.format(n=n, cap=cfg.cap),
                   f"Encumbrance: over the session cap ({n}/{cfg.cap}) and nothing could be filed. "
                   "Do not begin the work until the user picks.")

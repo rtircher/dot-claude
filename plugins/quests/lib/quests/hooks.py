@@ -139,7 +139,7 @@ def session_start(data: dict) -> list[str]:
     cwd = Path(data.get("cwd") or os.getcwd())
     try:
         fields = {"transcript_path": data.get("transcript_path"), "exempt": encumbrance.is_exempt(os.environ)}
-        if data.get("source") == "startup":
+        if data.get("source") == "startup" and "gate" not in read_heartbeat(session):
             fields["gate"] = "armed"
         write_heartbeat(session, cwd, "active", **fields)
     except Exception:
@@ -187,10 +187,12 @@ def prompt(data: dict) -> dict | None:
     session = data.get("session_id") or ""
     cwd = Path(data.get("cwd") or os.getcwd())
     text = data.get("prompt") or ""
-    armed = read_heartbeat(session).get("gate") == "armed" if session else False
-    write_heartbeat(session, cwd, "active", **({"gate": "done"} if armed else {}))
+    stored = read_heartbeat(session).get("gate") if session else None
+    armed = stored == "armed"
+    # The flag only moves armed to done, so a late session-start cannot re-arm a session that has prompted.
+    write_heartbeat(session, cwd, "active", **({} if stored == "done" else {"gate": "done"}))
     gated = None
-    if armed:  # flipped to done first: the gate runs once per session, whatever it decides
+    if armed:  # marked done before gating so an error or early return cannot re-run the gate on the next prompt
         try:
             gated = encumbrance.gate(text, session, cwd, session_label(cwd), os.environ)
         except Exception:  # noqa: BLE001 hooks fail open on any error

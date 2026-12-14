@@ -73,6 +73,8 @@ class EncumbranceTest(unittest.TestCase):
         self.beat("exempt", transcript_path=self.transcript("c", fresh), exempt=True)
         self.beat("old", last_seen=NOW, transcript_path=self.transcript("d", timedelta(hours=13)), exempt=False)
         self.beat("legacy", last_seen=NOW - timedelta(hours=1))
+        (self.state / "sessions" / "truncated.json").write_text('{"session": "trunc', encoding="utf-8")
+        (self.state / "sessions" / "list.json").write_text("[]", encoding="utf-8")
         self.assertEqual(sorted(encumbrance.open_sessions(NOW)), ["active", "legacy"])
 
     def test_missing_transcript_falls_back_to_last_seen(self):
@@ -88,6 +90,19 @@ class EncumbranceTest(unittest.TestCase):
         for secret in ("xoxb-123-abc", "ghp_abcdef123456", "sk-abc123", "AKIAABCDEFGHIJKLMNOP", "a" * 32):
             title = encumbrance.title_from(f"use {secret} for backups", "x")
             self.assertEqual(title, "use [redacted] for backups", secret)
+
+    def test_title_redacts_credentials_in_urls_and_assignments(self):
+        for secret in ("https://user:hunter2pass@example.com/x", "password=Sup3rS3cret!", "API_KEY=abc", "Token=abc"):
+            title = encumbrance.title_from(f"use {secret} now", "x")
+            self.assertNotIn("hunter2pass", title)
+            self.assertNotIn("Sup3rS3cret", title)
+            self.assertNotIn("abc", title)
+            self.assertIn("[redacted]", title)
+        self.assertEqual(encumbrance.title_from("see https://example.com/a?b=1", "x"), "see https://example.com/a?b=1")
+
+    def test_title_keeps_words_that_end_like_a_token_prefix(self):
+        text = "fix the task-runner and disk-usage ask-inbox, flask-login, monkey=1"
+        self.assertEqual(encumbrance.title_from(text, "x"), text)
 
     def test_title_fallback_when_only_a_slash_command(self):
         self.assertEqual(encumbrance.title_from("/clear\n/compact", "lab"), "Queued request from session lab")
@@ -119,12 +134,19 @@ class EncumbranceTest(unittest.TestCase):
     def test_id_on_second_line_does_not_pass(self):
         self.assertFalse(encumbrance.quest_passes("hello\nt-ab12c", "s1", [self.log()]))
 
+    def test_first_usable_line_decides_like_the_title(self):
+        log = [self.log()]
+        self.assertTrue(encumbrance.quest_passes("/clear\n\n  t-ab12c go", "s1", log))
+        self.assertFalse(encumbrance.quest_passes("/clear\nhello\nt-ab12c", "s1", log))
+
+    def test_any_id_shaped_token_on_the_line_can_pass(self):
+        self.assertTrue(encumbrance.quest_passes("t-shirt sizes for t-ab12c", "s1", [self.log()]))
+
     def test_unknown_id_does_not_pass(self):
         self.assertFalse(encumbrance.quest_passes("t-zzzzz", "s1", [self.log()]))
         self.assertFalse(encumbrance.quest_passes("no id here", "s1", [self.log()]))
 
-    def test_spooled_quest_passes(self):
-        gf.make_remote(self.tmp, "origin.git", branch=None)
+    def test_file_quest_spools_create_and_note(self):
         ref = locate.QuestsRef("example/repo", "same", str(self.tmp / "origin.git"), gf.BRANCH)
         self.assertEqual(encumbrance.file_quest(ref, None, "Set up backups", "s1")[:2], "t-")
         spooled = [json.loads(line) for line in (self.state / "journal" / f"{locate.slug(ref.key)}.hooks.jsonl")
