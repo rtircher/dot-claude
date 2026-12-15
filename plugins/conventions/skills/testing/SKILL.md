@@ -23,6 +23,11 @@ description: >-
   subtests). A bug repro is one minimal unit test at the root component, not a
   copied integration harness. Before writing test code, state what is added,
   updated, and deleted.
+- **In review, over-testing outranks gaps.** Hunt first for tests to delete or
+  merge: redundant, cannot fail, test the mock, or coupled to implementation.
+  Insist on a missing test only for the fixed bug's regression test or a branch
+  whose failure would cause wrong behaviour, a security hole, or data loss;
+  any other gap is a suggestion, and trivial branches need no test.
 - **Test observable behavior at the boundary.** Exercise the public API or
   feature surface, not private helpers: the suite should survive the
   implementation being replaced wholesale. Prefer real implementations or

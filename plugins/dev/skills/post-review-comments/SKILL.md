@@ -33,12 +33,16 @@ appear in the body; after the tag comes the problem, why it matters, and the fix
 | `[follow-up]` | Not this PR; a ticket or a "no" is enough | Code the PR does not change, work beyond the PR's goal, a Simplify `follow-up` item |
 
 A blocker or major is `[required]` only when it is verified and no skeptic contested it.
-**Test findings: critical ones inline, the rest as one comment.** A test that cannot fail on
-the PR's core behaviour, or a missing test on a path that can break in production, posts
-inline on its line as its own `[required]`. Every other test-quality finding (structure, a
-missing edge case, a test that repeats another, a fixture that hides the code under test)
-goes into a single `[required]` comment on the first changed line of the main test file,
-one bullet per finding with its `file:line`. On a re-review, only test findings on lines
+**Test findings: cut first, critical gaps inline, the rest as one comment.** A test that
+cannot fail on the PR's core behaviour, a missing regression test for the bug being fixed,
+or a missing test on a branch whose failure would be a blocker posts inline on its line as
+its own `[required]`. Tests to delete or merge (one that repeats another, cannot fail,
+tests the mock, or is coupled to implementation detail, plus the suite-delta finding) go
+into a single `[optional]` comment on the first changed line of the main test file, one
+bullet per finding with its `file:line` and the `delete` or `merge` action; that
+comment counts as one `[optional]` against the cap below and is never held as a nitpick. Any other
+missing test (an edge case, a trivial branch) is `[optional]` at most and posts only under
+the nitpick rule below. On a re-review, only test findings on lines
 changed since the last round go in, as a new comment that links the earlier one.
 
 ## What gets posted

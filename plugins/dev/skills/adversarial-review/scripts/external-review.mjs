@@ -187,7 +187,7 @@ async function readStdin() {
 
 // Mirrors the scale in agents/reviewer.md, which the Claude lenses read; keep
 // the two in sync.
-const SEVERITY_SCALE = 'Severity is the cost of going ahead unchanged, not your confidence. blocker: going ahead causes harm (wrong behaviour, a security hole, or data loss on a reachable path, or a step that cannot work as written). major: fix before going ahead, though the common path still works (a likely bug on a rarer path, a contract a caller will trip on, a new decision branch or the fixed bug left untested, an undefined requirement the build depends on). minor: worth saying, cheap to skip (clarity, naming, a small inefficiency, a tidy-up, a risk with no trigger today). A preference with no consequence is not a finding.'
+const SEVERITY_SCALE = 'Severity is the cost of going ahead unchanged, not your confidence. blocker: going ahead causes harm (wrong behaviour, a security hole, or data loss on a reachable path, or a step that cannot work as written). major: fix before going ahead, though the common path still works (a likely bug on a rarer path, a contract a caller will trip on, a regression test missing for the fixed bug, or a branch whose failure would be a blocker left untested; other test gaps are minor at most, an undefined requirement the build depends on). minor: worth saying, cheap to skip (clarity, naming, a small inefficiency, a tidy-up, a risk with no trigger today). A preference with no consequence is not a finding.'
 
 function buildPrompt(opts, artifact) {
   const scope = [
