@@ -1,8 +1,3 @@
----
-name: respawn
-description: Respawn this Codex chat into a fresh named chat with a handover and an isolated checkout. Use when the user explicitly asks to respawn or start a clean replacement session.
----
-
 # Codex respawn
 
 Use Codex's `create_thread` tool to start a new top-level chat with a concise
@@ -11,7 +6,6 @@ state, a title chosen at creation, and orientation before continuing the work.
 This is the Codex adapter for `dev:respawn`; do not execute the bundled Claude
 command or its session-management scripts.
 
-Read `../../references/codex-runtime.md` relative to this skill directory for the plugin runtime rules. Read the bundled `commands/respawn.md` through the plugin root's `SOURCE.json` for the shared workflow.
 
 ## Gather and preserve state
 

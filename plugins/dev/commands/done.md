@@ -1,5 +1,5 @@
 ---
-description: Close out this session: check its work is committed and pushed, finish anything left, then archive it
+description: "Check whether this session is complete and archive it when its checks pass. Use --keep to report without archiving."
 argument-hint: "[--keep to check without archiving]"
 disable-model-invocation: true
 ---

@@ -22,7 +22,7 @@ class CodexPackageTests(unittest.TestCase):
             )
             for name in ("dev", "conventions", "quests"):
                 with self.subTest(plugin=name):
-                    plugin = out / f"personal-{name}"
+                    plugin = out / name
                     metadata = json.loads((plugin / "SOURCE.json").read_text())
                     self.assertEqual(metadata["source"], "references/upstream")
                     origin = ROOT / "plugins" / name
@@ -57,26 +57,31 @@ class CodexPackageTests(unittest.TestCase):
                                 EXPLICIT_POLICY,
                             )
 
-    def test_build_reports_unmapped_commands(self):
+    def test_new_workflows_use_the_shared_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for folder in ("scripts", "codex", "plugins"):
                 shutil.copytree(ROOT / folder, root / folder)
             (root / "plugins/dev/commands/new-command.md").write_text(
-                "upstream workflow\n"
+                "---\ndescription: New command: close it\n---\nShared workflow\n"
             )
-            result = subprocess.run(
+            subprocess.run(
                 [
                     sys.executable,
                     str(root / "scripts" / BUILDER.name),
                     "--output",
                     str(root / "build"),
                 ],
-                capture_output=True,
-                text=True,
+                check=True,
             )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Missing Codex adapters for dev: new-command", result.stderr)
+            entrypoint = root / "build/dev/skills/new-command/SKILL.md"
+            self.assertIn(
+                'description: "New command: close it"', entrypoint.read_text()
+            )
+            self.assertIn("commands/new-command.md", entrypoint.read_text())
+            self.assertEqual(
+                (entrypoint.parent / "agents/openai.yaml").read_text(), EXPLICIT_POLICY
+            )
 
 
 if __name__ == "__main__":

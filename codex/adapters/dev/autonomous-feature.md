@@ -1,0 +1,1 @@
+Use Codex planning and authorized collaboration for execution. Keep progress in the local plan. Follow the Codex runtime adapter for Workflow orchestration and report any host capability that is unavailable.

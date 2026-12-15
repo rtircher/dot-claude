@@ -1,0 +1,1 @@
+For full review read the bundled `full.md` and follow its manual path. For a quick pass read `quick.md`. Report the actual model, effort, and reviewers. Follow the host rules for model selection and delegation.
