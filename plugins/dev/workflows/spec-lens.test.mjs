@@ -48,10 +48,25 @@ test('the spec lens reads the spec and the diff, never the PR description; other
   for (const k of BASE) assert.ok(byLabel[`lens:${k}`].prompt.includes('PR-BODY-MARKER'), k)
 })
 
-test('the spec lens runs on sonnet at medium effort', async () => {
+test('the spec lens runs on fable at high effort', async () => {
   const { byLabel } = await review({ ...diffArgs, specPath: SPEC })
-  assert.equal(byLabel['lens:spec-conformance'].opts.model, 'sonnet')
-  assert.equal(byLabel['lens:spec-conformance'].opts.effort, 'medium')
+  assert.equal(byLabel['lens:spec-conformance'].opts.model, 'fable')
+  assert.equal(byLabel['lens:spec-conformance'].opts.effort, 'high')
+})
+
+test('the spec lens prompt: blocker on an unreadable spec, safety floor, no PR or commit bodies', async () => {
+  const { byLabel } = await review({ ...diffArgs, specPath: SPEC })
+  const p = byLabel['lens:spec-conformance'].prompt
+  assert.match(p, /unreadable.*blocker|blocker.*unreadable/s)
+  assert.match(p, /never ask to remove validation, error handling, security checks, or tests/)
+  assert.match(p, /Do not read PR or commit bodies/)
+})
+
+test('the simplicity lens is told where the spec is, so a spec-named interface is protected', async () => {
+  const { byLabel } = await review({ ...diffArgs, specPath: SPEC })
+  assert.match(byLabel['lens:simplicity-yagni'].prompt, /The spec or plan is at \/tmp\/spec\.md/)
+  const none = await review(diffArgs)
+  assert.doesNotMatch(none.byLabel['lens:simplicity-yagni'].prompt, /The spec or plan is at/)
 })
 
 test('a spec lens that fails twice is named in panel.notRun', async () => {

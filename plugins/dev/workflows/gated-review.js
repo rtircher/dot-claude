@@ -99,7 +99,23 @@ function resolveModel(model, map, where) {
   return to
 }
 
-const isSimplicityOnly = (f) => f.corroboration.sources.every((s) => s === 'simplicity-yagni')
+const SIMPLICITY = 'simplicity-yagni'
+const isSimplicityOnly = (f) => {
+  const sources = f.corroboration?.sources
+  return Array.isArray(sources) && sources.length > 0 && sources.every((s) => s === SIMPLICITY)
+}
+
+// Grouping picks the lead for clarity, not lens. When the lead's own sources are
+// all simplicity and another lens raised a merged member, fix on that member's
+// wording so the fix agent is never handed the simplicity advice.
+function fixable(f) {
+  if (!f.merged?.length) return f
+  const covered = new Set(f.merged.flatMap((m) => m.sources || []))
+  const leadOwn = (f.corroboration?.sources || []).filter((s) => !covered.has(s))
+  if (leadOwn.length && !leadOwn.every((s) => s === SIMPLICITY)) return f
+  const other = f.merged.find((m) => (m.sources || []).some((s) => s !== SIMPLICITY))
+  return other ? { ...f, objection: other.objection, location: other.location, suggested_fix: other.suggested_fix ?? f.suggested_fix } : f
+}
 
 const history = []
 let round = 0
@@ -124,7 +140,13 @@ while (true) {
   // place with no human, and inlining a seam is a design call. A finding another
   // lens also raised keeps that lens in its sources and is fixed on its account.
   const simplicity = review.findings.filter(isSimplicityOnly)
-  const blockers = review.findings.filter((f) => f.severity !== 'minor' && !isSimplicityOnly(f))
+  const blockers = review.findings.filter((f) => f.severity !== 'minor' && !isSimplicityOnly(f)).map(fixable)
+  const specLensMissing = (review.panel?.notRun || []).includes('spec-conformance')
+  // A spec lens that never returned is a gap, not a pass: only a human can say whether the diff conforms.
+  if (!blockers.length && specLensMissing) {
+    log(`Round ${round}: spec-conformance lens did not run; escalating to human.`)
+    return { clean: false, needsHuman: true, rounds: round, history, contested: [], simplicity, review }
+  }
   if (!blockers.length) {
     log(`Round ${round}: clean, no surviving blocker/major outside the simplicity lens.`)
     return { clean: true, rounds: round, history, simplicity, review }

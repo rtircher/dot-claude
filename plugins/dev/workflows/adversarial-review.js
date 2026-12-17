@@ -89,7 +89,8 @@
  *                                    // (scope-yagni, gaps, comprehension, code-grounding,
  *                                    // simplicity-yagni, duplication,
  *                                    // and the advisory diff-only prose) on
- *                                    // sonnet, reasoning lenses and the verify skeptics on
+ *                                    // sonnet, reasoning lenses (spec-conformance included)
+ *                                    // and the verify skeptics on
  *                                    // fable. Effort is pinned too: medium on the mechanical
  *                                    // lenses, high on reasoning lenses (diff correctness
  *                                    // included) and verify. Nothing inherits the session
@@ -314,7 +315,7 @@ function panelFor(art) {
 // description would tell it what the change is meant to do, and the spec says that.
 function specLensPrompt(lens, art) {
   const scope = scopeText(art)
-  return `${scope ? `${scope}\n\n` : ''}Review the diff ${art.diffRange || 'of the current branch'} against the spec or plan at ${art.specPath} through ONE lens only: ${lens.key} (${lens.brief}). Read the spec or plan first, then run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` to see the changes, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context. Report only findings that fall under this lens. End with a single verdict (ship / don't-ship) and one sentence why. Return everything via the structured output tool.`
+  return `${scope ? `${scope}\n\n` : ''}Review the diff ${art.diffRange || 'of the current branch'} against the spec or plan at ${art.specPath} through ONE lens only: ${lens.key} (${lens.brief}). Read the spec or plan first; if it is unreadable, return one blocker finding saying so (a conformance review without the spec is not a pass). Do not read PR or commit bodies (no gh pr view, no git log message bodies). Under extra behaviour, never ask to remove validation, error handling, security checks, or tests: those are safety floor, and at most you may note the spec does not mention them. Then run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` to see the changes, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context. Report only findings that fall under this lens. End with a single verdict (ship / don't-ship) and one sentence why. Return everything via the structured output tool.`
 }
 
 function lensPrompt(lens, art) {
@@ -324,7 +325,8 @@ function lensPrompt(lens, art) {
       ? `Review the diff ${art.diffRange || 'of the current branch'} through ONE lens only: ${lens.key} (${lens.brief}). Run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` to see the changes first, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context.`
       : `Review the ${art.artifactType} at ${art.artifactPath} through ONE lens only: ${lens.key} (${lens.brief}). Read the file first.${art.repoDir ? ` The code it describes is under ${art.repoDir}.` : ''}`
   const preamble = adversarialPreamble(art)
-  return `${preamble ? `${preamble}\n\n` : ''}${open} Report only findings that fall under this lens. End with a single verdict (ship / don't-ship) and one sentence why. Return everything via the structured output tool.`
+  const specAt = art.specPath && art.artifactType === 'diff' ? ` The spec or plan is at ${art.specPath}.` : ''
+  return `${preamble ? `${preamble}\n\n` : ''}${open}${specAt} Report only findings that fall under this lens. End with a single verdict (ship / don't-ship) and one sentence why. Return everything via the structured output tool.`
 }
 
 // The advisory prose lens, diffs only. Apart from lensPrompt because it also
@@ -349,7 +351,7 @@ function gitPrefix(art) {
 
 // Fixed routing, every slot named (conventions, "Model selection", owns the
 // why): mechanical lenses, the advisory diff prose lens included, on the worker
-// tier (sonnet); reasoning lenses, the diff correctness and testing lenses, and
+// tier (sonnet); reasoning lenses, the diff correctness, testing, and spec-conformance lenses, and
 // the verify skeptics on the reasoning tier (fable). Nothing inherits: the coordinator runs a stronger tier, so an omitted
 // model would put every slot on the coordinator tier and multiply usage across
 // the fan-out. Effort is pinned for the same reason: an omitted effort falls to
@@ -371,7 +373,7 @@ const DEFAULT_TIERS = {
   'simplicity-yagni': { model: 'sonnet', effort: 'medium' },
   testing: { model: 'fable', effort: 'high' },
   duplication: { model: 'sonnet', effort: 'medium' },
-  'spec-conformance': { model: 'sonnet', effort: 'medium' },
+  'spec-conformance': { model: 'fable', effort: 'high' },
   prose: { model: 'sonnet', effort: 'medium' },
   group: { model: 'sonnet', effort: 'medium' },
   verify: { model: 'fable', effort: 'high' },
@@ -687,7 +689,7 @@ function mergeGroups(findings, groups, familyOf) {
       severity: top.severity,
       confidence: members.some((m) => m.confidence === 'verified') ? 'verified' : lead.confidence,
       corroboration: { reviewers: sources.length, crossFamily: families.size > 1, sources },
-      merged: rest.map((m) => ({ objection: m.objection, severity: m.severity, location: m.location, sources: m.corroboration.sources })),
+      merged: rest.map((m) => ({ objection: m.objection, severity: m.severity, location: m.location, suggested_fix: m.suggested_fix, sources: m.corroboration.sources })),
     }
   })
   return [...findings.filter((_, i) => !grouped.has(i)), ...merged]

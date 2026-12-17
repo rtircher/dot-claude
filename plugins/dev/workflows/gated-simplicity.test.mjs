@@ -22,12 +22,12 @@ const shared = finding('dead abstraction that also hides a bug', 'major', ['simp
 const bug = finding('off by one', 'blocker', ['correctness'])
 
 // `rounds` lists each review round's findings; the last repeats once exhausted.
-async function gate(rounds) {
+async function gate(rounds, panel = { notRun: [] }) {
   const fixPrompts = []
   let n = 0
   const workflow = async () => {
     const findings = rounds[Math.min(n++, rounds.length - 1)]
-    return { findings, refuted: [], hasBlockerOrMajor: findings.some((f) => f.severity !== 'minor') }
+    return { findings, panel, refuted: [], hasBlockerOrMajor: findings.some((f) => f.severity !== 'minor') }
   }
   const agent = async (prompt) => {
     fixPrompts.push(prompt)
@@ -78,4 +78,32 @@ test('the simplicity lens is told never to inline a seam, and that net lines are
   assert.match(p, /process or package boundary/)
   assert.match(p, /names/)
   assert.match(p, /information only, never a goal/)
+})
+
+test('a spec lens that did not run keeps the gate from passing clean', async () => {
+  const { result } = await gate([[]], { notRun: ['spec-conformance'] })
+  assert.equal(result.clean, false)
+  assert.equal(result.needsHuman, true)
+  assert.deepEqual(result.review.panel.notRun, ['spec-conformance'])
+})
+
+test('a merged finding fixable on another lens is fixed in that lens wording, not the simplicity lead', async () => {
+  const merged = {
+    ...finding('inline the Protocol', 'major', ['simplicity-yagni', 'correctness']),
+    suggested_fix: 'inline it',
+    merged: [
+      { objection: 'null deref when the fake is absent', severity: 'major', location: 'a.py:1', suggested_fix: 'guard the null', sources: ['correctness'] },
+      { objection: 'also unneeded', severity: 'minor', location: 'a.py:2', sources: ['simplicity-yagni'] },
+    ],
+  }
+  const { fixPrompts } = await gate([[merged], []])
+  assert.match(fixPrompts[0], /null deref/)
+  assert.match(fixPrompts[0], /guard the null/)
+  assert.doesNotMatch(fixPrompts[0], /inline the Protocol|inline it/)
+})
+
+test('a finding with no sources is not simplicity-only', async () => {
+  const { fixPrompts } = await gate([[finding('orphan', 'major', []), finding('missing', 'major', ['x'])].map((f, i) => (i ? { ...f, corroboration: {} } : f)), []])
+  assert.match(fixPrompts[0], /orphan/)
+  assert.match(fixPrompts[0], /missing/)
 })
