@@ -16,3 +16,9 @@ its branch first, since gated review commits fixes. The ping contract stays with
 this coordinator: read the returned findings and stop per SKILL.md's *The ping contract* section.
 If the Workflow tool is unavailable, use the `adversarial-review` skill as
 written.
+
+The gate loop's fix set excludes findings only the simplicity lens raised (a
+finding another lens also raised is still fixed): a fix agent edits in place with
+no human, and inlining an abstraction is a design call. They come back in the
+result's `simplicity` list, never keep the gate open, and the coordinator surfaces
+them as advice, like the skill's `## Simplify` section.

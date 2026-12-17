@@ -7,8 +7,12 @@
  * revised artifact. Caps at 3 rounds.
  *
  * Returns one of:
- *   { clean: true,  rounds, history, review }                  // converged
- *   { clean: false, needsHuman: true, rounds, history, contested, review }  // hit the cap
+ *   { clean: true,  rounds, history, simplicity, review }                  // converged
+ *   { clean: false, needsHuman: true, rounds, history, contested, simplicity, review }  // hit the cap
+ *
+ * `simplicity` holds the findings only the simplicity-yagni lens raised. They
+ * never enter the fix set and never keep the gate open (the skill's "Simplify
+ * never moves the verdict"); the caller surfaces them as advice.
  *
  * It never pings the human itself (workflows are headless). The PING CONTRACT
  * (premise-breaking / security / scope findings) stays with the caller: it reads
@@ -94,6 +98,8 @@ function resolveModel(model, map, where) {
   return to
 }
 
+const isSimplicityOnly = (f) => f.corroboration.sources.every((s) => s === 'simplicity-yagni')
+
 const history = []
 let round = 0
 let review = null
@@ -113,15 +119,19 @@ while (true) {
     hasBlockerOrMajor: review.hasBlockerOrMajor,
   })
 
-  if (!review.hasBlockerOrMajor) {
-    log(`Round ${round}: clean, no surviving blocker/major.`)
-    return { clean: true, rounds: round, history, review }
+  // Simplicity advice never gates and is never auto-applied: a fix agent edits in
+  // place with no human, and inlining a seam is a design call. A finding another
+  // lens also raised keeps that lens in its sources and is fixed on its account.
+  const simplicity = review.findings.filter(isSimplicityOnly)
+  const blockers = review.findings.filter((f) => f.severity !== 'minor' && !isSimplicityOnly(f))
+  if (!blockers.length) {
+    log(`Round ${round}: clean, no surviving blocker/major outside the simplicity lens.`)
+    return { clean: true, rounds: round, history, simplicity, review }
   }
 
-  const blockers = review.findings.filter((f) => f.severity !== 'minor')
   if (round >= MAX_ROUNDS) {
     log(`Round ${round}: cap reached with ${blockers.length} unresolved blocker/major; escalating to human.`)
-    return { clean: false, needsHuman: true, rounds: round, history, contested: blockers, review }
+    return { clean: false, needsHuman: true, rounds: round, history, contested: blockers, simplicity, review }
   }
 
   log(`Round ${round}: ${blockers.length} blocker/major remain; dispatching fix pass.`)
