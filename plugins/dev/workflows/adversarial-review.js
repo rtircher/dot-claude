@@ -19,6 +19,10 @@
  *   diffRange?: string,              // e.g. 'main...HEAD' for artifactType 'diff'
  *   repoDir?: string,                // repo the diff lives in; reviewers use `git -C`.
  *                                    // Needed when the orchestrator runs outside that repo.
+ *   specPath?: string,               // absolute path to the spec or plan the diff implements
+ *                                    // (artifactType 'diff' only). When given, the
+ *                                    // spec-conformance lens joins the diff panel; omitted,
+ *                                    // it does not run. That lens never sees prDescription.
  *   focus?: string,                  // optional in-scope note, bound to every reviewer
  *   outOfScope?: string,             // optional exclusions, bound to every reviewer
  *   focusFile?: string,              // absolute path holding the SAME text as focus, written
@@ -78,7 +82,8 @@
  *                                    // is an override only (e.g. fable's cap is tight), never a default
  *       effort?: string,             // 'low'|'medium'|'high'|'xhigh'|'max'
  *     },                             // keys: a lens key (see LENS_PANELS; diffs have
- *   },                               // their own panel; 'prose' is the advisory diff lens)
+ *   },                               // their own panel; 'spec-conformance' is the diff lens
+ *                                    // that runs only with specPath; 'prose' is the advisory diff lens)
  *                                    // 'group' (the grouping agent), or 'verify' (skeptics).
  *                                    // DEFAULT_TIERS names every slot: mechanical lenses
  *                                    // (scope-yagni, gaps, comprehension, code-grounding,
@@ -135,6 +140,11 @@ const LENS_PANELS = {
     { key: 'duplication', brief: "the same logic introduced more than once. Two forms: (a) copy-pasted or near-identical blocks added within THIS diff, across functions or files, that should share one implementation; (b) logic in this diff that re-implements something the codebase already has elsewhere (a validator, a parser, a business rule) without reusing it. This lens alone owns reuse of existing code; simplicity-yagni flags unneeded abstraction and complexity, not redundant occurrences. For each instance, list every location it appears and name the one that should remain or the extraction point." },
   ],
 }
+
+// Diffs only, and only when args.specPath names the spec or plan the diff
+// implements. A panel lens like any other (it gates, counts, and is verified),
+// appended after the diff panel; see panelFor.
+const SPEC_LENS = { key: 'spec-conformance', brief: "whether the diff does what the spec or plan says, no more and no less. Report three things: missing behaviour (the spec asks for it, the diff does not do it), extra behaviour (the diff does it, the spec does not ask for it), and divergent behaviour (the diff does it differently from what the spec says). Judge against the spec's text, not against what seems reasonable. Take the spec as the intended behaviour even where you would design it differently: whether the spec itself is right is not this lens's question. Quote the spec passage in each finding's objection" }
 
 // Advisory, diffs only: runs beside the panel, but its findings never reach
 // `findings`, the skeptics, `verdicts`, or the panel count, so it can neither
@@ -293,7 +303,22 @@ function adversarialPreamble(art) {
   return `${scopeText(art)}${prDescriptionText(art)}`.trim()
 }
 
+// The lenses that run on this artifact: its panel, plus the spec lens when the
+// caller named a spec for a diff.
+function panelFor(art) {
+  const lenses = LENS_PANELS[art.artifactType]
+  return art.specPath ? [...lenses, SPEC_LENS] : lenses
+}
+
+// The spec lens is judged against the spec and the diff alone: the author's PR
+// description would tell it what the change is meant to do, and the spec says that.
+function specLensPrompt(lens, art) {
+  const scope = scopeText(art)
+  return `${scope ? `${scope}\n\n` : ''}Review the diff ${art.diffRange || 'of the current branch'} against the spec or plan at ${art.specPath} through ONE lens only: ${lens.key} (${lens.brief}). Read the spec or plan first, then run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` to see the changes, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context. Report only findings that fall under this lens. End with a single verdict (ship / don't-ship) and one sentence why. Return everything via the structured output tool.`
+}
+
 function lensPrompt(lens, art) {
+  if (lens.key === SPEC_LENS.key) return specLensPrompt(lens, art)
   const open =
     art.artifactType === 'diff'
       ? `Review the diff ${art.diffRange || 'of the current branch'} through ONE lens only: ${lens.key} (${lens.brief}). Run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` to see the changes first, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context.`
@@ -346,6 +371,7 @@ const DEFAULT_TIERS = {
   'simplicity-yagni': { model: 'sonnet', effort: 'medium' },
   testing: { model: 'fable', effort: 'high' },
   duplication: { model: 'sonnet', effort: 'medium' },
+  'spec-conformance': { model: 'sonnet', effort: 'medium' },
   prose: { model: 'sonnet', effort: 'medium' },
   group: { model: 'sonnet', effort: 'medium' },
   verify: { model: 'fable', effort: 'high' },
@@ -512,9 +538,8 @@ function externalVoteProblem(art, r) {
 // A lens that throws or returns nothing gets one retry; one that fails twice is
 // reported by name in panel.notRun, never counted as a clean vote.
 function buildReviewers(art) {
-  const lenses = LENS_PANELS[art.artifactType]
-  if (!lenses) throw new Error(`unknown artifactType "${art.artifactType}" (expected spec | plan | diff)`)
-  return lenses.map((lens) => {
+  if (!LENS_PANELS[art.artifactType]) throw new Error(`unknown artifactType "${art.artifactType}" (expected spec | plan | diff)`)
+  return panelFor(art).map((lens) => {
     const dispatch = () =>
       agent(lensPrompt(lens, art), {
         label: `lens:${lens.key}`,
@@ -687,7 +712,7 @@ function needsVerification(f) {
 function verifyPrompt(batch, art) {
   const inspect =
     art.artifactType === 'diff'
-      ? `Inspect the code in ${art.repoDir || 'the repo'}: run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` and read full files for surrounding context.`
+      ? `Inspect the code in ${art.repoDir || 'the repo'}: run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` and read full files for surrounding context.${art.specPath ? ` Read the spec or plan at ${art.specPath} for any finding about what the change should do.` : ''}`
       : `Read the ${art.artifactType} at ${art.artifactPath}.`
   const items = batch
     .map(({ f, index }) => `Finding ${index} [${f.severity}]:\nObjection: ${f.objection}\nLocation: ${f.location}`)
@@ -749,6 +774,10 @@ if (typeof args === 'string') {
 }
 if (art.artifactType !== 'diff' && !art.artifactPath) {
   throw new Error('adversarial-review requires args.artifactPath (or artifactType "diff" with diffRange)')
+}
+if (art.specPath) {
+  if (art.artifactType !== 'diff') throw new Error(`args.specPath is only for artifactType "diff" (got "${art.artifactType}"): a spec or plan under review is artifactPath`)
+  if (typeof art.specPath !== 'string' || !art.specPath.startsWith('/')) throw new Error('args.specPath must be an absolute path')
 }
 for (const key of ['focusFile', 'outOfScopeFile', 'prDescriptionFile']) {
   if (art[key] && UNSAFE_SHELL_PATH.test(art[key])) {
@@ -815,8 +844,8 @@ log(`Dispatching ${dispatched} reviewer(s) on ${art.artifactType} ${art.artifact
 const returnedAll = await parallel([...panelThunks, ...proseThunks])
 const claudeSlots = returnedAll.slice(0, claudeThunks.length)
 const claudeVotes = claudeSlots.filter(Boolean)
-const lensesNotRun = LENS_PANELS[art.artifactType].filter((_, i) => !claudeSlots[i]).map((l) => l.key)
-const paraphraseLens = LENS_PANELS[art.artifactType].find((l) => l.paraphrase)
+const lensesNotRun = panelFor(art).filter((_, i) => !claudeSlots[i]).map((l) => l.key)
+const paraphraseLens = panelFor(art).find((l) => l.paraphrase)
 const paraphrase = (paraphraseLens && claudeVotes.find((v) => v.handle === paraphraseLens.key)?.paraphrase) || null
 const externalRaw = returnedAll.slice(claudeThunks.length, claudeThunks.length + ext.thunks.length)
 const proseRaw = proseThunks.length ? returnedAll[claudeThunks.length + ext.thunks.length] : undefined

@@ -81,6 +81,11 @@ Dispatch the whole pass as `Workflow` with `name: "dev:review-workflow"` and arg
 - `prDescription` / `prDescriptionFile`: for a PR with a non-empty body, the
   body text and the absolute path of the file the router's PR description
   section wrote, under the same rule as `focusFile`.
+- `specPath`: a diff review only, when the diff implements a known spec or plan
+  (the user named one, or the caller, e.g. autonomous-feature, has it): its
+  absolute path. It adds the `spec-conformance` lens, which reports missing,
+  extra, and divergent behaviour against that document and never sees the PR
+  description. Omit it when there is no spec; the lens does not run.
 - `expectedArtifactSha256`: the digest from step 1.
 - `skillScriptsDir`: `<plugin>/skills/adversarial-review/scripts`, absolute.
 - `externalReview` defaults to **true**; pass `false` only on an explicit "no
@@ -140,7 +145,9 @@ redundant copy, and all of a type's lenses run. A lens marked `paraphrase: true`
 (the spec's comprehension lens) also returns its two-part paraphrase (what the
 document proposes, how the existing system works per the document) ahead of its
 findings. Redispatch a lens that fails or returns nothing once; one that fails
-again is a missing lens, named in the panel line.
+again is a missing lens, named in the panel line. For a diff reviewed against a
+spec or plan, also dispatch `SPEC_LENS` (beside `LENS_PANELS`) as a panel lens,
+given the spec at its path and the diff, and no PR description.
 
 Dispatch one `Agent` per lens, **all in a single message** so they run
 concurrently with fresh, independent context, each as a read-only `dev:reviewer`

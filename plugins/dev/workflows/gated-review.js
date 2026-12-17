@@ -21,6 +21,7 @@
  *
  * args: same shape as review-workflow (tiers included, forwarded to each
  * review round), plus:
+ *   specPath?: string    // forwarded: adds the spec-conformance lens to a diff review
  *   maxRounds?: number   // default 3
  *   fixConventions?: string  // optional repo conventions handed to the fix agent
  *   tiers?.fix: { model?, effort? }  // default sonnet at high effort; 'fable' for a fix pass over reasoning-heavy findings, 'opus' as the escalation between them

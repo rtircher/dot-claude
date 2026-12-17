@@ -9,8 +9,9 @@ is the sanctioned opt-in. It runs headless and forwards its args unchanged into
 `dev:review-workflow`, so build them up front exactly as the adversarial-review
 skill's `full.md` steps 1 and 2 do (artifact pin, digest, focus files,
 `skillScriptsDir`), loading focus per its router's *Load focus* section, since
-no router runs here. Only three things are specific to this skill: append any
-phase focus to that loaded focus; pass `requireExternal: true` when the
+no router runs here. Only four things are specific to this skill: append any
+phase focus to that loaded focus; for the Phase 6 diff review, pass the spec path
+as `specPath`; pass `requireExternal: true` when the
 `external-review` argument was given; and, for a PR, ask the user to check out
 its branch first, since gated review commits fixes. The ping contract stays with
 this coordinator: read the returned findings and stop per SKILL.md's *The ping contract* section.

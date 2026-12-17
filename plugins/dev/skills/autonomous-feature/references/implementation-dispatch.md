@@ -27,7 +27,9 @@ surface it, don't merge it.
 
 Run the `adversarial-review` skill on the completed work (the branch diff). Its
 diff panel runs correctness, simplicity & YAGNI, testing, and duplication lenses,
-beside an advisory prose lens whose findings never gate. External reviewers run per the *Third-party review* section of SKILL.md. For a **multi-task** plan, also run the final cross-implementation
+plus a spec-conformance lens (missing, extra, or divergent behaviour against the
+spec or plan; pass the spec path this skill already holds as `specPath`, and it
+gates like any panel lens), beside an advisory prose lens whose findings never gate. External reviewers run per the *Third-party review* section of SKILL.md. For a **multi-task** plan, also run the final cross-implementation
 symmetry pass (`model: sonnet`, `opus` for a large or subtle diff) over the full branch diff to catch type asymmetry,
 parallel-structure drift, undocumented behavior, and cross-package coupling that
 per-task work misses.
