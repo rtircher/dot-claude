@@ -36,16 +36,8 @@
  * COST NOTE: external reviewers (local endpoint model, Codex) are re-dispatched
  * on EVERY round, up to maxRounds (3x) per artifact. Intended: a review of the
  * pre-fix artifact says nothing about the post-fix one.
- * KNOWN LIMIT: args are forwarded unchanged each round, so the caller-pinned
- * expectedArtifactSha256 goes stale once a fix pass mutates the artifact;
- * rounds 2+ then drop external votes on digest mismatch, reported in
- * external.dropped, never silently substituted. Honest but degraded. Fresh
- * per-round digests need a caller-side loop; deliberately out of scope here.
- * LOUD FAILURE is a ROUND-1 contract: external.shortfall now fires by default
- * whenever zero external votes count, so external participation is asserted on
- * round 1 (fresh digest) without any caller flag. Rounds 2+ drop stale-digest
- * votes by design (the documented degradation above) and must never raise
- * external.shortfall, so this wrapper passes requireExternal:false there.
+ * A failed refresh leaves the old digest in place and suppresses the external
+ * requirement for the next round. The local panel still runs.
  */
 export const meta = {
   name: 'gated-review',
@@ -68,7 +60,8 @@ if (typeof args === 'string') {
 } else {
   a = args || {}
 }
-const MAX_ROUNDS = a.maxRounds || 3
+const MAX_ROUNDS = a.maxRounds ?? 3
+if (!Number.isSafeInteger(MAX_ROUNDS) || MAX_ROUNDS < 1) throw Error('maxRounds must be a positive integer')
 
 function fixPrompt(art, blockers, round) {
   const target =
@@ -117,6 +110,47 @@ function fixable(f) {
   return other ? { ...f, objection: other.objection, location: other.location, suggested_fix: other.suggested_fix ?? f.suggested_fix } : f
 }
 
+
+// Workflows have no filesystem. Send only opaque bytes through the shell agent.
+const NODE_BIN = `"$(command -v node || bash -lc 'command -v node')"`
+function hex(data) {
+  return encodeURIComponent(JSON.stringify(data)).replace(/%([0-9A-F]{2})|./g,
+    (c, byte) => byte || c.charCodeAt(0).toString(16).padStart(2, '0'))
+}
+
+// Detect transcription errors when the shell agent copies the command.
+function checksum(encoded) {
+  let value = 2166136261
+  for (const c of encoded.toLowerCase()) value = Math.imul(value ^ c.charCodeAt(0), 16777619)
+  return (value >>> 0).toString(16).padStart(8, '0')
+}
+
+async function courier(action, data) {
+  const script = a.skillScriptsDir + '/pin.mjs'
+  if (!/^\/[\w./ @+-]+$/.test(script)) throw Error('unsafe_path')
+  const encoded = hex(data)
+  if (encoded.length > 49152) throw Error('oversize')
+  const command = `printf '%s' '${encoded}' | ${NODE_BIN} '${script}' ${action} ${checksum(encoded)}`
+  if (typeof setTimeout !== 'function' || typeof clearTimeout !== 'function') throw Error('no_timer')
+  const task = agent('Run only this Bash command. Set the Bash timeout to 10000 ms. Return stdout verbatim in json.\n' + command, {
+    label: action + ':' + round, phase: 'Round ' + round, model: 'sonnet', effort: 'low',
+    schema: { type: 'object', properties: { json: { type: 'string' } }, required: ['json'], additionalProperties: false },
+  })
+  let timer
+  try {
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('courier_timeout')), 15000)
+    })
+    const result = await Promise.race([task, limit])
+    if (!result?.json) throw Error('empty_output')
+    return JSON.parse(result.json)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const artifact = { repoDir: a.repoDir, artifactPath: a.artifactPath, artifactType: a.artifactType, diffRange: a.diffRange }
+let current = a
 const history = []
 let round = 0
 let review = null
@@ -128,9 +162,10 @@ while (true) {
   round += 1
   phase(`Round ${round}`)
   // Nested one level: gated-review is top-level, review-workflow is the child.
-  review = await workflow('dev:review-workflow', round === 1 ? a : { ...a, requireExternal: false })
+  review = await workflow('dev:review-workflow', current)
   history.push({
     round,
+    externalShortfall: Boolean(review.external?.shortfall),
     findings: review.findings.length,
     refuted: (review.refuted || []).length,
     hasBlockerOrMajor: review.hasBlockerOrMajor,
@@ -170,4 +205,23 @@ while (true) {
     model: fixModel,
     effort: fixTier.effort || 'high',
   })
+  const needPin = a.externalReview !== false && review.external?.configured !== false && a.expectedArtifactSha256 &&
+    (a.artifactType !== 'diff' || a.diffRange)
+  if (a.skillScriptsDir && needPin) {
+    try {
+      const pin = await courier('pin', artifact)
+      if (pin?.error === 'unsupported_range') throw Error('unsupported_range')
+      if (!/^[a-f0-9]{64}$/.test(pin?.digest) || (a.artifactType === 'diff' && !/^[a-f0-9]{40}$/.test(pin?.head))) {
+        throw Error('invalid_pin')
+      }
+      current = { ...a, expectedArtifactSha256: pin.digest, pinnedSha: pin.head }
+    } catch (error) {
+      const reasons = ['unsupported_range', 'invalid_pin', 'empty_output', 'unsafe_path', 'courier_timeout', 'no_timer']
+      const pinReason = reasons.includes(error?.message) ? error.message : error instanceof SyntaxError ? 'invalid_json' : 'courier_failed'
+      Object.assign(history[history.length - 1], { pinFailed: true, pinReason })
+      current = { ...current, requireExternal: false }
+    }
+  } else {
+    current = { ...current, requireExternal: false }
+  }
 }

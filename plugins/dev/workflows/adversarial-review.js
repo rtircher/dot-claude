@@ -72,9 +72,7 @@
  *                                    // Claude-only); a machine with none configured
  *                                    // stays quiet. Pass true when the user explicitly
  *                                    // asked for an external review (fires even with
- *                                    // none configured); false to suppress it for a
- *                                    // round where external absence is the documented
- *                                    // degradation (gated-review rounds 2+, stale digest).
+ *                                    // none configured); false suppresses the warning.
  *                                    // Advisory only: the workflow never blocks on it.
  *   tiers?: {                        // optional override of one DEFAULT_TIERS key;
  *     [key: string]: {               // normally omitted. Any alias other than 'fable', 'opus', or 'sonnet' throws.
@@ -991,9 +989,7 @@ return {
     // (config drops included), so a configured panel never silently degrades
     // to Claude-only while a machine with none stays quiet.
     // requireExternal:true fires it even when none are configured (the user
-    // explicitly asked for an external vote); false suppresses it for rounds
-    // where external absence is the documented degradation (gated-review
-    // forwards false on rounds 2+, where the pinned digest is stale by design).
+    // explicitly asked for an external vote).
     shortfall: art.requireExternal === false
       ? false
       : externalRequested && realExternalVotes.length === 0 && (art.requireExternal === true || externalConfigured),

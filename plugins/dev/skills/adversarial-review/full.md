@@ -62,9 +62,10 @@ must have reviewed:
     sha256sum <absolute path to the file>           # spec/plan
 
 For an uncommitted diff, re-run it immediately before dispatch (this narrows the
-pin-to-review window; a committed range has none). The digest goes only into the
-Workflow args or your own comparison in step 4, NEVER into any prompt, agent
-instruction, or chat text. A digest a courier or reviewer has seen proves nothing.
+pin-to-review window; a committed range has none). Keep the expected digest out of reviewer and vote-courier prompts. Pass it
+as a Workflow argument or compare it yourself in step 4. A post-fix pin helper
+computes the next digest independently. Post-round observers may receive the
+digest only after the panel has finished validating votes.
 
 ### 2. Workflow path
 
