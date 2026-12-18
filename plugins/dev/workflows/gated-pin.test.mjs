@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { pin } from '../skills/adversarial-review/scripts/pin.mjs'
 import { execFileSync } from 'node:child_process'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 
@@ -64,10 +64,11 @@ test('pin courier sets a Bash timeout and bounds agent latency', async () => {
   await run({}, prompt => { instruction = prompt; return null })
   assert.match(instruction, /Bash timeout.*10000/)
   const bounded = new (async () => {}).constructor('args', 'workflow', 'agent', 'phase', 'log', 'setTimeout', src)
-  let round = 0
+  let round = 0, deadline
   const result = await bounded(args, async () => ({ findings: round++ ? [] : [{ severity: 'major' }] }),
     (_, opts) => opts.label.startsWith('pin') ? new Promise(() => {}) : null,
-    () => {}, () => {}, fn => setTimeout(fn, 5))
+    () => {}, () => {}, (fn, ms) => { deadline = ms; return setTimeout(fn, 5) })
+  assert.equal(deadline, 15000)
   assert.equal(result.history[0].pinReason, 'courier_timeout')
   assert.equal(result.clean, true)
 })
@@ -89,19 +90,21 @@ test('pin covers the new commit in the same range', t => {
   assert.throws(() => pin({ ...art, diffRange: '--cached' }), /unsupported_range/)
 })
 
-test('pin rejects a retyped command with one changed hex digit', async () => {
-  let command
-  await run({}, prompt => { command = prompt.split('\n').at(-1); return null })
-  assert.match(command, / pin [0-9a-f]{8}$/)
-  const file = fileURLToPath(new URL('../skills/adversarial-review/scripts/pin.mjs', import.meta.url))
+test('the generated command pins the exact file and rejects a lost or changed checksum', async t => {
   const tmp = mkdtempSync(join(tmpdir(), 'pin-check-'))
-  try {
-    const spec = join(tmp, 'spec')
-    writeFileSync(spec, 'draft')
-    const input = Buffer.from(JSON.stringify({ artifactPath: spec, artifactType: 'spec' })).toString('hex')
-    const out = execFileSync(process.execPath, [file, 'pin', '00000000'], { input })
-    assert.equal(JSON.parse(out).error, 'pin_failed')
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const spec = join(tmp, 'spec')
+  writeFileSync(spec, 'draft')
+  const skillScriptsDir = fileURLToPath(new URL('../skills/adversarial-review/scripts', import.meta.url))
+  const art = { artifactPath: spec, artifactType: 'spec', skillScriptsDir }
+  let command
+  await run(art, prompt => { command = prompt.split('\n').at(-1); return null })
+  const execute = cmd => JSON.parse(execFileSync('sh', ['-c', cmd], {
+    env: { HOME: tmp, PATH: dirname(process.execPath) + ':' + process.env.PATH },
+  }))
+  assert.match(command, / pin [0-9a-f]{8}$/)
+  assert.deepEqual(execute(command), pin(art))
+  for (const suffix of [' pin 00000000', ' pin', '']) {
+    assert.equal(execute(command.replace(/ pin [0-9a-f]{8}$/, suffix)).error, 'pin_failed')
   }
 })

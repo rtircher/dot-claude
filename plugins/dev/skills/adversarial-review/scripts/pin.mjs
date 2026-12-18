@@ -33,6 +33,7 @@ export function pin(art) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
+    if (process.argv[2] !== 'pin' || !process.argv[3]) throw Error('invalid_payload')
     console.log(JSON.stringify(pin(readInput())))
   } catch (error) {
     console.log(JSON.stringify({ error: error.message === 'unsupported_range' ? error.message : 'pin_failed' }))

@@ -64,7 +64,10 @@ must have reviewed:
 For an uncommitted diff, re-run it immediately before dispatch (this narrows the
 pin-to-review window; a committed range has none). Keep the expected digest out of reviewer and vote-courier prompts. Pass it
 as a Workflow argument or compare it yourself in step 4. A post-fix pin helper
-computes the next digest independently. Post-round observers may receive the
+computes the next digest independently. The gate waits up to 15 seconds for
+the pin agent. A timeout leaves the old digest in place and waives the external
+requirement for the next round. The read-only agent may keep running until
+the workflow ends. The gate ignores late results. Post-round observers may receive the
 digest only after the panel has finished validating votes.
 
 ### 2. Workflow path
