@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { pin } from '../skills/adversarial-review/scripts/pin.mjs'
@@ -53,10 +54,34 @@ test('fresh pin keeps the external requirement', async () => {
   await assert.rejects(run({ maxRounds: 0 }), /positive integer/)
 })
 
-test('a rejected range is reported without interrupting the loop', async () => {
-  const { result } = await run({ diffRange: '--cached' }, () => ({ json: '{"error":"unsupported_range"}' }))
-  assert.equal(result.clean, true)
-  assert.equal(result.history[0].pinReason, 'unsupported_range')
+test('unsafe script paths and oversized payloads skip the pin agent', async () => {
+  for (const [extra, reason] of [
+    [{ skillScriptsDir: "/tmp/it's unsafe" }, 'unsafe_path'],
+    [{ repoDir: '/' + 'x'.repeat(25000) }, 'oversize'],
+  ]) {
+    const { calls, result } = await run(extra, () => null)
+    assert.deepEqual(calls, ['fix:round1'])
+    assert.equal(result.history[0].pinReason, reason)
+    assert.equal(result.clean, true)
+  }
+})
+
+test('known helper failures retain their reason without interrupting the loop', async () => {
+  for (const error of ['unsupported_range', 'pin_failed']) {
+    const { result } = await run({}, () => ({ json: JSON.stringify({ error }) }))
+    assert.equal(result.clean, true)
+    assert.equal(result.history[0].pinReason, error)
+  }
+})
+
+test('a digest or head wrapped in an array cannot refresh a pin', async () => {
+  const next = 'b'.repeat(64), head = 'c'.repeat(40)
+  for (const reply of [{ digest: [next], head }, { digest: next, head: [head] }]) {
+    const { result, rounds } = await run({}, () => ({ json: JSON.stringify(reply) }))
+    assert.equal(result.history[0].pinReason, 'invalid_pin')
+    assert.equal(rounds[1].expectedArtifactSha256, digest)
+    assert.equal(rounds[1].requireExternal, false)
+  }
 })
 
 test('pin courier sets a Bash timeout and bounds agent latency', async () => {
@@ -103,7 +128,7 @@ test('the generated command pins the exact file and rejects a lost or changed ch
     env: { HOME: tmp, PATH: dirname(process.execPath) + ':' + process.env.PATH },
   }))
   assert.match(command, / pin [0-9a-f]{8}$/)
-  assert.deepEqual(execute(command), pin(art))
+  assert.deepEqual(execute(command), { digest: createHash('sha256').update('draft').digest('hex'), head: '' })
   for (const suffix of [' pin 00000000', ' pin', '']) {
     assert.equal(execute(command.replace(/ pin [0-9a-f]{8}$/, suffix)).error, 'pin_failed')
   }

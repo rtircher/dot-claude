@@ -210,13 +210,15 @@ while (true) {
   if (a.skillScriptsDir && needPin) {
     try {
       const pin = await courier('pin', artifact)
-      if (pin?.error === 'unsupported_range') throw Error('unsupported_range')
-      if (!/^[a-f0-9]{64}$/.test(pin?.digest) || (a.artifactType === 'diff' && !/^[a-f0-9]{40}$/.test(pin?.head))) {
+      if (pin?.error === 'unsupported_range' || pin?.error === 'pin_failed') throw Error(pin.error)
+      if (typeof pin?.digest !== 'string' || !/^[a-f0-9]{64}$/.test(pin.digest) ||
+          (a.artifactType === 'diff' && (typeof pin.head !== 'string' || !/^[a-f0-9]{40}$/.test(pin.head)))) {
         throw Error('invalid_pin')
       }
       current = { ...a, expectedArtifactSha256: pin.digest, pinnedSha: pin.head }
     } catch (error) {
-      const reasons = ['unsupported_range', 'invalid_pin', 'empty_output', 'unsafe_path', 'courier_timeout', 'no_timer']
+      const reasons = ['unsupported_range', 'pin_failed', 'invalid_pin', 'empty_output', 'unsafe_path',
+        'oversize', 'courier_timeout', 'no_timer']
       const pinReason = reasons.includes(error?.message) ? error.message : error instanceof SyntaxError ? 'invalid_json' : 'courier_failed'
       Object.assign(history[history.length - 1], { pinFailed: true, pinReason })
       current = { ...current, requireExternal: false }
