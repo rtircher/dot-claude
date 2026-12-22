@@ -13,7 +13,8 @@
  *                      providers, Ollama / llama.cpp / vLLM). No tools, no
  *                      filesystem access, no agent loop.
  *   codex              the Codex CLI companion via codex-review.mjs (diffs of
- *                      the form <ref>...HEAD only; needs --cwd and --range).
+ *                      the form <ref>...HEAD need --cwd and --range; a
+ *                      spec/plan needs --artifact <file>).
  * The artifact travels on stdin, never argv, so it cannot leak through process
  * listings or shell history.
  *
@@ -51,7 +52,7 @@
  *                               (~/.cache/external-review)
  *
  * Output: {reviewer:{kind:'external-review-script', mode:'multi'}, configured,
- *   artifactSha256, votes:[vote | {name, __error} | {name, skipped}]}.
+ *   artifactSha256, votes:[vote | {name, __error}]}.
  *   configured = at least one reviewer applies to this artifact. Exit 0 once
  *   the config parsed: a failed reviewer is one __error entry, never a lost
  *   panel.
@@ -62,6 +63,10 @@
  *                           reviewing, echoed back so the run is bound to the
  *                           same artifact as the rest of the panel
  *   --cwd <repo> / --range <ref>...HEAD   for codex reviewers (diffs)
+ *   --artifact <file>       for codex reviewers on a spec/plan: the same file
+ *                           whose bytes arrive on stdin (Codex reads it itself;
+ *                           a run whose file digest differs from stdin is an
+ *                           error). --cwd, when given, resolves a relative path.
  *   --focus <note>          optional in-scope note
  *   --focus-file <path>     read the in-scope note from a file instead
  *                           (trimmed); mutually exclusive with --focus
@@ -84,8 +89,9 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defaultCompanion } from './codex-review.mjs'
+import { MAX_ARTIFACT_CHARS, defaultCompanion } from './codex-review.mjs'
 import { acquireHostLock, defaultLockDir, hostKey } from './host-lock.mjs'
 
 const CODEX_SCRIPT = fileURLToPath(new URL('./codex-review.mjs', import.meta.url))
@@ -126,10 +132,6 @@ const REVIEW_SCHEMA = {
   },
 }
 
-// Past this size the tail silently falls off most context windows; refuse
-// loudly instead so the caller narrows scope (the skill bans silent caps).
-const MAX_ARTIFACT_CHARS = 400_000
-
 // The workflow courier's Bash call is capped at 10 min; the default max wait
 // plus the default request timeout stays under it.
 const DEFAULT_TIMEOUT_MS = 300_000
@@ -141,7 +143,7 @@ function fail(code, msg) {
 }
 
 function parseArgs(argv) {
-  const opts = { type: 'diff', target: '', cwd: '', range: '', focus: '', outOfScope: '', prDescription: '', focusFile: '', outOfScopeFile: '', prDescriptionFile: '', allowSameFamily: false, only: [], list: false }
+  const opts = { type: 'diff', target: '', cwd: '', range: '', artifact: '', focus: '', outOfScope: '', prDescription: '', focusFile: '', outOfScopeFile: '', prDescriptionFile: '', allowSameFamily: false, only: [], list: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const next = () => {
@@ -152,6 +154,7 @@ function parseArgs(argv) {
     else if (a === '--target') opts.target = next()
     else if (a === '--cwd') opts.cwd = next()
     else if (a === '--range') opts.range = next()
+    else if (a === '--artifact') opts.artifact = next()
     else if (a === '--focus') opts.focus = next()
     else if (a === '--out-of-scope') opts.outOfScope = next()
     else if (a === '--focus-file') opts.focusFile = next()
@@ -375,12 +378,28 @@ async function reviewOne(r, prompt, timeoutMs) {
   return review
 }
 
-// Codex reviews the range itself (never stdin) and stamps its own digest over
-// `git diff <range>`; its vote passes through unchanged for the workflow's
-// digest gate.
-function runCodex(r, opts) {
+// Codex reviews the range (diff) or the --artifact file (spec/plan) itself,
+// never stdin, and stamps its own digest over `git diff <range>` or the file
+// bytes; its vote passes through unchanged for the workflow's digest gate.
+// For a spec/plan the file Codex reads must hold the bytes the panel was
+// pinned to, so its digest is compared to stdin's before Codex runs.
+function runCodex(r, opts, artifactSha256) {
   if (r.problem) return Promise.resolve({ name: r.name, __error: r.problem })
-  const args = [CODEX_SCRIPT, '--cwd', opts.cwd, '--range', opts.range, '--target', opts.target, '--model', r.model, '--effort', r.effort]
+  if (opts.type !== 'diff') {
+    let fileSha256
+    try {
+      fileSha256 = createHash('sha256').update(readFileSync(resolve(opts.cwd || '.', opts.artifact))).digest('hex')
+    } catch (err) {
+      return Promise.resolve({ name: r.name, __error: `cannot read --artifact ${opts.artifact}: ${err.code || err.message}` })
+    }
+    if (fileSha256 !== artifactSha256) {
+      return Promise.resolve({ name: r.name, __error: `--artifact ${opts.artifact} sha256 ${fileSha256} differs from the piped artifact ${artifactSha256}` })
+    }
+  }
+  const target = opts.type === 'diff'
+    ? ['--cwd', opts.cwd, '--range', opts.range]
+    : ['--artifact', opts.artifact, ...(opts.cwd ? ['--cwd', opts.cwd] : [])]
+  const args = [CODEX_SCRIPT, ...target, '--target', opts.target, '--model', r.model, '--effort', r.effort]
   if (r.companion) args.push('--companion', r.companion)
   return new Promise((resolve) => {
     execFile(process.execPath, args, { maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -442,9 +461,9 @@ async function main() {
 
   const votes = await Promise.all(reviewers.map(async (r) => {
     if (r.kind === 'codex') {
-      if (opts.type !== 'diff') return { name: r.name, skipped: `not applicable to ${opts.type}` }
-      if (!opts.cwd || !opts.range) return { name: r.name, __error: 'codex needs --cwd and --range' }
-      return runCodex(r, opts)
+      if (opts.type === 'diff' && (!opts.cwd || !opts.range)) return { name: r.name, __error: 'codex needs --cwd and --range for a diff' }
+      if (opts.type !== 'diff' && !opts.artifact) return { name: r.name, __error: `codex needs --artifact <file> for a ${opts.type}` }
+      return runCodex(r, opts, artifactSha256)
     }
     if (r.problem) return { name: r.name, __error: r.problem }
     let lock = null
@@ -460,7 +479,7 @@ async function main() {
   }))
   process.stdout.write(JSON.stringify({
     reviewer: { kind: 'external-review-script', mode: 'multi' },
-    configured: votes.some((v) => !v.skipped),
+    configured: votes.length > 0,
     target: opts.target,
     artifactType: opts.type,
     artifactSha256,

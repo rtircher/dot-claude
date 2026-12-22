@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { existsSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isLoopback, resolveReviewers, selectReviewers } from './external-review.mjs'
@@ -183,7 +183,8 @@ test('one vote per reviewer, failures and skips reported by name, exit 0', async
     assert.deepEqual(ok.verdict, REVIEW.verdict)
     assert.equal(down.name, 'down')
     assert.match(down.__error, /API returned 500/)
-    assert.deepEqual(codex, { name: 'codex', skipped: 'not applicable to spec' })
+    assert.equal(codex.name, 'codex')
+    assert.match(codex.__error, /--artifact/)
   } finally {
     server.close()
   }
@@ -195,11 +196,6 @@ test('a machine with nothing configured reports configured:false, exit 0', async
   const out = JSON.parse(stdout)
   assert.equal(out.configured, false)
   assert.deepEqual(out.votes, [])
-})
-
-test('only-skipped reviewers also count as not configured', async () => {
-  const { stdout } = await run({ EXTERNAL_REVIEWERS: '[{"kind":"codex"}]' }, 'x\n', 'plan')
-  assert.equal(JSON.parse(stdout).configured, false)
 })
 
 test('a config error exits 1 with the reason', async () => {
@@ -401,4 +397,76 @@ test('a lock left by a dead process or with a stale heartbeat is recovered', asy
   } finally {
     server.close()
   }
+})
+
+test('codex reviews a spec through --artifact, passing the vote through', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-ext-artifact-'))
+  const lib = join(root, 'v1', 'scripts', 'lib')
+  mkdirSync(lib, { recursive: true })
+  writeFileSync(join(root, 'v1', 'scripts', 'codex-companion.mjs'), '')
+  writeFileSync(join(lib, 'codex.mjs'), `
+    export async function runAppServerTurn() {
+      return { status: 0, finalMessage: JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], next_steps: [] }) }
+    }
+  `)
+  const doc = join(root, 'spec.md')
+  const stdin = '# Spec\n\nBody\n'
+  writeFileSync(doc, stdin)
+  const { code, stdout, stderr } = await run({
+    CODEX_COMPANION_ROOT: root,
+    EXTERNAL_REVIEWERS: '[{"name":"codex","kind":"codex"}]',
+  }, stdin, 'spec', ['--artifact', doc])
+  assert.equal(code, 0, stderr)
+  const out = JSON.parse(stdout)
+  assert.equal(out.configured, true)
+  const [codex] = out.votes
+  assert.equal(codex.reviewer.kind, 'codex-review-script')
+  assert.equal(codex.artifactSha256, createHash('sha256').update(stdin).digest('hex'))
+})
+
+function codexArtifactRoot() {
+  const root = mkdtempSync(join(tmpdir(), 'codex-ext-artifact-'))
+  const lib = join(root, 'v1', 'scripts', 'lib')
+  mkdirSync(lib, { recursive: true })
+  writeFileSync(join(root, 'v1', 'scripts', 'codex-companion.mjs'), '')
+  writeFileSync(join(lib, 'codex.mjs'), `
+    export async function runAppServerTurn() {
+      return { status: 0, finalMessage: JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [], next_steps: [] }) }
+    }
+  `)
+  return root
+}
+
+test('codex is not run when the --artifact file differs from the piped bytes', async () => {
+  const root = codexArtifactRoot()
+  const doc = join(root, 'spec.md')
+  writeFileSync(doc, '# Spec\n\nOn disk\n')
+  const { code, stdout, stderr } = await run({
+    CODEX_COMPANION_ROOT: root,
+    EXTERNAL_REVIEWERS: '[{"name":"codex","kind":"codex"}]',
+  }, '# Spec\n\nPiped\n', 'spec', ['--artifact', doc])
+  assert.equal(code, 0, stderr)
+  const [codex] = JSON.parse(stdout).votes
+  assert.match(codex.__error, /sha256/)
+  assert.equal(codex.reviewer, undefined)
+})
+
+test('--cwd is forwarded so a relative --artifact resolves against it', async () => {
+  const root = codexArtifactRoot()
+  const stdin = '# Spec\n\nBody\n'
+  writeFileSync(join(root, 'spec.md'), stdin)
+  const { code, stdout, stderr } = await run({
+    CODEX_COMPANION_ROOT: root,
+    EXTERNAL_REVIEWERS: '[{"name":"codex","kind":"codex"}]',
+  }, stdin, 'spec', ['--artifact', 'spec.md', '--cwd', root])
+  assert.equal(code, 0, stderr)
+  const [codex] = JSON.parse(stdout).votes
+  assert.equal(codex.reviewer.kind, 'codex-review-script')
+  assert.equal(codex.artifactSha256, createHash('sha256').update(stdin).digest('hex'))
+})
+
+test('codex on a spec without --artifact reports an error, not a skip', async () => {
+  const { stdout } = await run({ EXTERNAL_REVIEWERS: '[{"name":"codex","kind":"codex"}]' }, 'x\n', 'spec')
+  const [codex] = JSON.parse(stdout).votes
+  assert.match(codex.__error, /--artifact/)
 })

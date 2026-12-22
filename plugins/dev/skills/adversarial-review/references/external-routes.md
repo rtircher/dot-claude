@@ -11,8 +11,8 @@ run. Every route ends in an `EXTERNAL_REVIEWERS` entry that
   hardware the user controls, as an entry with `"private": true` (no key, no
   consent stop).
 - **Codex**: install the `codex` plugin, run `/codex:setup` (installs the
-  `codex` CLI and logs in), then add `{"name":"codex","kind":"codex"}`. Diffs
-  only.
+  `codex` CLI and logs in), then add `{"name":"codex","kind":"codex"}`. Reviews
+  diffs and spec/plan docs.
 
 **Major non-Claude families (as of mid-2026).** Any of these counts as a
 cross-family vote; prefer whichever the user already has access to.

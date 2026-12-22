@@ -32,8 +32,8 @@ of it).
 For a diff, settle `<repoDir>` (absolute; the repo toplevel for a local diff)
 and `<range>`: every git command below runs as `git -C <repoDir> ...`, since the
 Bash cwd resets between calls. Prefer a COMMITTED range of the exact form
-`<ref>...HEAD` (Codex reviews only that form; other shapes drop the Codex vote
-with a refusal), and pin `pinnedSha` with `git -C <repoDir> rev-parse --short
+`<ref>...HEAD` (Codex reviews only that form for a diff; other shapes drop the
+Codex vote with a refusal), and pin `pinnedSha` with `git -C <repoDir> rev-parse --short
 HEAD`. For an UNCOMMITTED working-tree diff, warn that any write between digest
 and review (this session, an editor autosave, a hook) will drop the external
 votes, and offer to commit or stash first.
@@ -203,7 +203,8 @@ dotfiles) is a JSON array and the complete list:
 
 Entries are `{name?, kind?, model, effort?, baseUrl, apiKeyEnv?, private?, family?, serialize?}`.
 `kind` is `openai-compatible` (default: the script calls the endpoint) or `codex`
-(via `codex-review.mjs`; diffs of the form `<ref>...HEAD` only). Codex defaults
+(via `codex-review.mjs`; a diff of the form `<ref>...HEAD`, or a spec/plan via
+`--artifact <file>`). Codex defaults
 to GPT-6.1 Sol at high effort for a full review; a Codex entry can set `model`
 and `effort` explicitly. Keep high effort for normal full reviews. Use the
 strongest available reasoning model at high effort for security boundaries,
@@ -255,15 +256,16 @@ on the same bytes you hashed in step 1, with the Bash timeout at 600000 ms:
     git -C <repoDir> diff <range> | node <plugin>/skills/adversarial-review/scripts/external-review.mjs --type diff --target "<range> @ <pinnedSha>" --cwd <repoDir> --range <range>
 
 For a spec/plan, pipe `cat <absolute path>` with `--type spec|plan --target
-"<path> @ <type>"` and no `--cwd`/`--range`. Pass `--focus-file` /
+"<path> @ <type>" --artifact <absolute path>` (Codex reads that file; no
+`--range`; add `--cwd <repoDir>` when the code it describes lives in a repo). Pass `--focus-file` /
 `--out-of-scope-file` / `--pr-description-file`, only when the corresponding
 text is non-empty, with the same files the Workflow path writes to the
 scratchpad (never pass a flag pointing at an empty file), and `--only <name>`
 (repeatable) to run only the reviewers the user consented to. The script prints
-`{configured, artifactSha256, votes:[vote | {name, __error} | {name, skipped}]}`.
+`{configured, artifactSha256, votes:[vote | {name, __error}]}`.
 Count a vote only if its `artifactSha256` equals your `expected` digest and it
 has a boolean `verdict.ship`, a `verdict.reason`, and findings with every schema
-field. Anything else (an error, a skip such as Codex on a spec, a digest
+field. Anything else (an error, a digest
 mismatch, a malformed vote) is one dropped reviewer with its reason.
 `configured: false` means none is configured.
 

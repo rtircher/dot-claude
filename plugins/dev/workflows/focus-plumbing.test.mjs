@@ -30,6 +30,20 @@ test('the external courier passes focus and out-of-scope as files', () => {
   assert.match(b, /--out-of-scope-file/)
 })
 
+test('the external courier hands a spec or plan to codex via --artifact, never a diff', () => {
+  const b = body('externalCourier')
+  assert.match(b, /--artifact "\$\{art\.artifactPath\}"/)
+  assert.match(b, /--range "\$\{art\.diffRange\}"`\s*: ` --artifact/)
+})
+
+test('artifactPath is refused when it could break the courier shell quoting', () => {
+  assert.match(src, /for \(const key of \['artifactPath', 'focusFile'/)
+})
+
+test('the courier forwards repoDir as --cwd for a non-diff artifact', () => {
+  assert.match(body('externalCourier'), /--cwd "\$\{art\.repoDir\}"/)
+})
+
 test('scopeText names focus and out-of-scope', () => {
   const b = body('scopeText')
   assert.match(b, /art\.focus\b/)
@@ -61,5 +75,5 @@ test('the PR description reaches the lenses and couriers, never the skeptics', (
 
 test('prDescriptionFile without prDescription is rejected, and its path is shell-checked', () => {
   assert.match(src, /art\.prDescriptionFile && !art\.prDescription/)
-  assert.match(src, /\['focusFile', 'outOfScopeFile', 'prDescriptionFile'\]/)
+  assert.match(src, /\['artifactPath', 'focusFile', 'outOfScopeFile', 'prDescriptionFile'\]/)
 })

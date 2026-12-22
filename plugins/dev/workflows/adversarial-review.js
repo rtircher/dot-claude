@@ -63,7 +63,8 @@
  *                                    // diffRange is additionally required for diff
  *                                    // artifacts, and must be `<ref>...HEAD` for a
  *                                    // configured Codex reviewer to participate (the
- *                                    // companion reviews only that form).
+ *                                    // companion reviews only that form). A spec or plan
+ *                                    // reaches Codex through artifactPath (--artifact).
  *   requireExternal?: boolean,       // external.shortfall control. By DEFAULT it fires
  *                                    // when external review was requested, the machine
  *                                    // configures external reviewers, and zero external
@@ -431,8 +432,8 @@ const EXTERNAL_VOTE_SCHEMA = {
     configured: { type: 'boolean' },
     artifactSha256: { type: 'string' },
     __error: { type: 'string' },
-    // One entry per configured reviewer: a full vote, {name, __error}, or
-    // {name, skipped}; see splitScriptVotes.
+    // One entry per configured reviewer: a full vote or {name, __error}; see
+    // splitScriptVotes.
     votes: { type: 'array', items: { type: 'object', additionalProperties: true } },
   },
 }
@@ -460,9 +461,11 @@ function externalCourier(art, name) {
     ? `${art.diffRange} @ ${art.pinnedSha || 'HEAD'}`
     : `${art.artifactPath} @ ${art.artifactType}`
   const feed = diff ? `${gitPrefix(art)} diff ${art.diffRange}` : `cat "${art.artifactPath}"`
-  // --cwd/--range serve codex entries, which review the range themselves
-  // (<ref>...HEAD only) rather than stdin.
-  const codexArgs = diff ? ` --cwd "${art.repoDir || '.'}" --range "${art.diffRange}"` : ''
+  // --cwd/--range (diff, <ref>...HEAD only) and --artifact (spec/plan) serve
+  // codex entries, which read the target themselves rather than stdin.
+  const codexArgs = diff
+    ? ` --cwd "${art.repoDir || '.'}" --range "${art.diffRange}"`
+    : ` --artifact "${art.artifactPath}"${art.repoDir ? ` --cwd "${art.repoDir}"` : ''}`
   const only = name ? ` --only "${name}"` : ''
   const scope = (art.focusFile ? ` --focus-file "${art.focusFile}"` : '') + (art.outOfScopeFile ? ` --out-of-scope-file "${art.outOfScopeFile}"` : '') + (art.prDescriptionFile ? ` --pr-description-file "${art.prDescriptionFile}"` : '')
   const label = name ? `external:${name}` : 'external'
@@ -501,7 +504,6 @@ function splitScriptVotes(r, expected) {
     }
     seen.add(name)
     if (!v) out.push({ __error: 'courier returned an empty vote', handle, family })
-    else if (v.skipped) out.push({ __error: v.skipped, handle, family, skipped: true })
     else out.push({ ...v, handle, family })
   }
   return out
@@ -781,7 +783,7 @@ if (art.specPath) {
   if (art.artifactType !== 'diff') throw new Error(`args.specPath is only for artifactType "diff" (got "${art.artifactType}"): a spec or plan under review is artifactPath`)
   if (typeof art.specPath !== 'string' || !art.specPath.startsWith('/')) throw new Error('args.specPath must be an absolute path')
 }
-for (const key of ['focusFile', 'outOfScopeFile', 'prDescriptionFile']) {
+for (const key of ['artifactPath', 'focusFile', 'outOfScopeFile', 'prDescriptionFile']) {
   if (art[key] && UNSAFE_SHELL_PATH.test(art[key])) {
     throw new Error(`args.${key} contains a character that could break out of the courier's shell quoting (", $, backtick, or newline)`)
   }
