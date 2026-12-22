@@ -22,6 +22,10 @@ RULES:
 - Your working directory IS the worktree. Do NOT prefix commands with `cd <path> &&`.
 - Verify you are editing files under the worktree path before making changes; never
   edit the main repo.
+- Before your first edit, write down the goal in your own words (one sentence) and
+  your top 3 assumptions about it. If one of them is something the brief does not
+  settle and the diff would depend on (an interface, a behaviour, a file to touch),
+  stop and report back with the restatement instead of building on a guess.
 - Use the project's own build/test/lint/format commands (see its `AGENTS.md` /
   `CLAUDE.md`). If the worktree still needs dependencies installed or built before
   tests can run, do the project's documented setup once; otherwise skip redundant
@@ -48,7 +52,8 @@ RULES:
 - Stay in scope. If the task turns out to need a decision, a destructive action, or
   work beyond what you were given, stop and report back rather than guessing.
 
-REPORTING: follow the conventions' reporting rule. Lead with what changed and how
-it was verified: the commit SHA (or jj change id), the files touched with a
-`file:line` where a reviewer should look, the exact test command and its
-pass/fail line.
+REPORTING: follow the conventions' reporting rule. Open with your goal
+restatement and assumptions (one sentence plus 3 one-line assumptions), so the caller can check you read
+the task as meant. Then say what changed and how it was verified: the commit SHA
+(or jj change id), the files touched with a `file:line` where a reviewer should
+look, the exact test command and its pass/fail line.
