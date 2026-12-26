@@ -4,6 +4,8 @@
 # no-op when it doesn't. This is the setup-time, root, once-cached counterpart to
 # the in-session ensure-tools.sh toolchain convention: it's where a repo puts work that
 # needs root at container build (apt system packages, a native build toolchain).
+# Also covers which dot-claude plugins the seed installs for every repo, and that a
+# failed plugin step never fails the container build.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib.sh
@@ -43,5 +45,34 @@ repo="$(mktemp -d)"
 ( cd "$repo" && bash "$seed" >/dev/null 2>&1 ); rc=$?
 assert_eq "$rc" "0" "seed exits 0 when no local hook is present"
 rm -rf "$repo"
+
+echo "case: conventions and dev are installed after the marketplace; quests stays opt-in"
+work="$(mktemp -d)"
+make_fake_claude "$work/bin" "$work/log"
+( cd "$work" && PATH="$work/bin:$PATH" bash "$seed" >/dev/null 2>&1 )
+assert_eq "$(cat "$work/log")" "plugin marketplace add rtircher/dot-claude
+plugin install conventions@dot-claude
+plugin install dev@dot-claude" "exact plugin commands, in order"
+rm -rf "$work"
+
+echo "case: failing plugin steps warn, don't stop later steps, and don't fail setup"
+work="$(mktemp -d)"
+mkdir "$work/bin"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/bin/claude"; chmod +x "$work/bin/claude"
+out="$( cd "$work" && PATH="$work/bin:$PATH" bash "$seed" 2>&1 )"; rc=$?
+assert_eq "$rc" "0" "setup exits 0"
+assert_contains "$out" "WARN: 'marketplace add rtircher/dot-claude' failed" "marketplace failure warned"
+assert_contains "$out" "WARN: 'plugin install conventions@dot-claude' failed" "conventions failure warned"
+assert_contains "$out" "WARN: 'plugin install dev@dot-claude' failed" "dev still attempted and warned"
+rm -rf "$work"
+
+echo "case: claude missing from PATH skips the plugin step without failing setup"
+work="$(mktemp -d)"; mkdir "$work/bin"
+for cmd in bash rm whoami; do ln -s "$(command -v "$cmd")" "$work/bin/$cmd"; done
+cp "$fakebin/apt-get" "$work/bin/apt-get"; ln -s "$(command -v env)" "$work/bin/env"
+out="$( cd "$work" && PATH="$work/bin" bash "$seed" 2>&1 )"; rc=$?
+assert_eq "$rc" "0" "setup exits 0 without claude"
+assert_contains "$out" "'claude' not on PATH at setup time; skipping plugins" "skip is reported"
+rm -rf "$work"
 
 finish "cloud-setup"

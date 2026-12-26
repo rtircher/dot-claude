@@ -8,8 +8,8 @@
 # fresh Ubuntu sandbox before Claude Code launches, and the result is cached.
 #
 # Byte-identical across every repo that uses the cloud-parity seed. Two repo-agnostic
-# steps, each with its own rationale below: fix apt, then pre-warm the dot-claude
-# marketplace clone. Userspace and repo-specific work happen elsewhere (in-session via
+# steps, each with its own rationale below: fix apt, then install the default
+# dot-claude plugins. Userspace and repo-specific work happen elsewhere (in-session via
 # the committed seed; root-at-build-time work in the optional cloud-setup-local.sh,
 # step 3).
 
@@ -29,24 +29,30 @@ apt-get update -y || echo "WARN: apt-get update had partial failures (unreachabl
 apt-get install -y --no-install-recommends git curl unzip xz-utils ca-certificates \
   || echo "WARN: apt-get install had failures; continuing (a real miss surfaces in a later step)"
 
-# 2. Pre-warm the dot-claude marketplace CLONE so it is on disk before the session's
-#    skill/hook registration snapshot. We add the marketplace (a harmless clone); we
-#    do NOT install: install writes a user-scope global enable into
-#    ~/.claude/settings.json, leaking plugins into every other repo on this cached
-#    image. The repo's project-scope enabledPlugins does the enabling. Repo-specific
-#    plugins (e.g. external superpowers) are fetched in-session by ensure-plugins.sh
-#    from the repo's recipe list, so they never leak here.
+# 2. Install the dot-claude plugins that every repo gets, before the session's
+#    skill/hook registration snapshot. install writes a user-scope enable into
+#    ~/.claude/settings.json, so they load in every session on this environment, even
+#    in a repo with no .claude/. A repo that enables them too still loads each once,
+#    and a repo opts out with `"<plugin>@dot-claude": false` in its enabledPlugins.
+#    quests is left to each repo's enabledPlugins: without a quest log it still adds
+#    a line to every session and prompts Claude to file into a log that isn't there.
+#    Repo-specific plugins (e.g. external superpowers) are fetched in-session by
+#    ensure-plugins.sh from the repo's recipe list, never here.
 claude_bin="$(command -v claude || true)"
 echo "==> plugin pre-warm: whoami=$(whoami) HOME=${HOME:-?} claude=${claude_bin:-MISSING}"
 if [ -n "${claude_bin}" ]; then
   # </dev/null: fail closed instead of hanging on a future interactive trust prompt
   # (there is no --yes flag). timeout: bound a slow cold github clone.
   timeout 180 claude plugin marketplace add rtircher/dot-claude </dev/null \
-    || echo "WARN: 'marketplace add rtircher/dot-claude' failed; the in-session hook will retry"
+    || echo "WARN: 'marketplace add rtircher/dot-claude' failed; only a repo with the cloud-parity seed retries in-session"
+  for plugin in conventions dev; do
+    timeout 60 claude plugin install "${plugin}@dot-claude" </dev/null \
+      || echo "WARN: 'plugin install ${plugin}@dot-claude' failed; only repos that enable it themselves will load it"
+  done
   echo "==> marketplaces on disk after pre-warm:"
   ls -1 "${HOME:-}/.claude/plugins/marketplaces" 2>/dev/null | sed 's/^/  marketplace: /' || echo "  (no marketplaces dir)"
 else
-  echo "==> 'claude' not on PATH at setup time; skipping pre-warm (the in-session hook will clone)"
+  echo "==> 'claude' not on PATH at setup time; skipping plugins (only a repo with the cloud-parity seed clones in-session)"
 fi
 
 # 3. Repo-specific root setup. Work that needs root at container-build time (apt

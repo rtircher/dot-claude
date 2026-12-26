@@ -1,9 +1,12 @@
 # cloud-parity clone recipes: one recipe per line, '#' starts a comment.
 # These drive the in-session plugin rescue (ensure-plugins.sh) and the doctor.
 #
-#   marketplace-add <owner/repo>   clone a marketplace; its plugins are enabled
-#                                  via this repo's .claude/settings.json
-#                                  enabledPlugins (no install, no global enable).
+#   marketplace-add <owner/repo>   clone a marketplace; this repo's
+#                                  .claude/settings.json enabledPlugins turns its
+#                                  plugins on. Keep the dot-claude entries even
+#                                  though cloud-setup.sh installs conventions and
+#                                  dev for every repo: they cover an environment
+#                                  without that script.
 #   install <plugin@marketplace>   update the marketplace index, then install an
 #                                  EXTERNAL plugin (a second-hop clone that
 #                                  'marketplace add' alone will not fetch).

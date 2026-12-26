@@ -43,7 +43,7 @@ After running, with the user:
 4. If setup needs ROOT at container-build time (apt system packages, a native build
    toolchain, frozen installs), add an OPTIONAL `.claude/cloud/cloud-setup-local.sh`. The
    generic `cloud-setup.sh` calls it (by path, at `$PWD`) after its apt-fix and
-   marketplace pre-warm; a repo that needs nothing ships none. This keeps the
+   default plugin installs; a repo that needs nothing ships none. This keeps the
    vendored `cloud-setup.sh` byte-identical (so `--check` stays clean) while the
    repo-specific root work lives in a repo-authored file the scaffold never touches
    (`cloud-setup-local.sh` and `.claude/cloud/ensure-tools.sh` are reserved repo-only
@@ -52,6 +52,8 @@ After running, with the user:
    rather than caching a broken image, so mark a genuinely best-effort step (e.g.
    Chrome) with `|| echo WARN` inside the hook itself.
 5. Paste `.claude/cloud/cloud-setup.sh` into the cloud environment's Setup script field.
+   It installs `conventions` and `dev` for every repo on that environment, seeded or
+   not; `quests` stays opt-in through a repo's `enabledPlugins`.
 6. Set all four of `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_NAME`/
    `GIT_COMMITTER_EMAIL` in the cloud environment's env vars, so commits are
    authored as the human, never the harness. Git honors them natively (author

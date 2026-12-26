@@ -31,7 +31,7 @@ The interesting part is when things run. A cloud environment gives you two momen
 Stage one runs once, as root, at container-build time, and gets cached. This is where system packages and the expensive marketplace clone happen. Two repo-agnostic steps live here:
 
 * Fix apt. The base image pre-bakes some third-party PPAs whose host is off the trusted network tier and returns 403, which makes `apt-get update` report a partial failure. The script disables those PPAs first and keeps update/install non-fatal, so a flaky repo can't abort the whole setup.
-* Pre-warm the marketplace clone, so my plugins are on disk before the session takes its snapshot of available skills and hooks. It adds the marketplace (a harmless clone) but deliberately does not `install`, because install writes a global enable that would leak my plugins into every other repo on the cached image.
+* Install my default plugins, so they are on disk before the session takes its snapshot of available skills and hooks. `install` also enables them for every repo in that environment, and that's the point: a repo I never set up still gets my conventions, instead of silently running without them. Only the plugins that make sense everywhere go here. One that keeps a log per repo stays off until a repo turns it on, and any repo can turn a default off in its own settings.
 
 Stage two runs in-session, as the normal user, every cold start. This is the rescue. The build-time pre-warm only fires if the agent CLI is on PATH at setup time, and in some environments it isn't. So a session-start hook re-attempts the clones, detached, so it never blocks the session. The harness lazy-registers a plugin mid-session once its clone lands.
 

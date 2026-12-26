@@ -50,6 +50,16 @@ Register the marketplace and turn on the plugins in a `settings.json` —
 Cloud sessions fetch this from GitHub, which is on the default Trusted network
 allowlist — no setup script or auth needed while this repo stays public.
 
+To get `conventions` and `dev` in **every cloud session**, including repos with no
+`.claude/`, save [`cloud-setup.sh`](plugins/dev/scaffold/cloud-parity/cloud-setup.sh)
+as the cloud environment's Setup script. It installs both at user scope when the
+container is built, so sessions get the version from that build. If `claude` is not on
+PATH at that point or GitHub is unreachable, the script logs it and carries on, and
+only repos with the seed below recover in-session. A repo that enables
+them too loads each once; `"dev@dot-claude": false` in a repo's `enabledPlugins` turns
+one off there. `quests` stays opt-in per repo, because without a quest log it only adds
+noise.
+
 ## Cloud-parity scaffold
 
 The `dev` plugin carries the canonical **cloud-session-parity seed** (under
