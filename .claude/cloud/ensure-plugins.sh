@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# vendored from dot-claude @ 365b74c6dbed2c68e528ab26c6814d9336302628. Re-sync with /dev:init-cloud-parity; do not edit here
+# vendored from dot-claude @ 77e6d0fcc8c474dba63ef81bc140361e93e967a3. Re-sync with /dev:init-cloud-parity; do not edit here
 #
 # ensure-plugins: in-session clone of the marketplace plugins this repo needs, the
 # fallback for when the setup-script pre-warm didn't land them. Run DETACHED from the
