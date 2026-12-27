@@ -31,7 +31,9 @@ After running, with the user:
    `install` lines). A repo that needs no cloud plugins can delete the file.
 2. Add matching `enabledPlugins` entries to `.claude/settings.json` (the scaffold
    deliberately does not touch this). Run `--check` to confirm recipes and
-   `enabledPlugins` agree.
+   `enabledPlugins` agree. Include `conventions` and `dev` even if the environment
+   installs them by default: the conventions backstop and the doctor only check that
+   the files are on disk, so neither notices a plugin that is present but not enabled.
 3. If the repo has a toolchain, keep each real installer in `scripts/` (e.g.
    `scripts/ensure-node.sh`), wired as a Makefile prerequisite, and add a
    repo-authored `.claude/cloud/ensure-tools.sh` that delegates to them, one line
@@ -64,7 +66,9 @@ After running, with the user:
 **Trust boundary:** `.claude/cloud/cloud-parity-recipes` drives `claude plugin marketplace add`
 / `install` of whatever it names, on every cold session, detached. Treat it like any
 committed code: review changes to it in PR, and only add marketplaces you trust
-(dot-claude itself is pinned to live HEAD, an accepted exposure).
+(dot-claude itself is pinned to live HEAD, an accepted exposure). An environment whose
+Setup script is `cloud-setup.sh` widens that exposure: dot-claude HEAD, hooks included,
+is installed for every repo opened on it, not only the seeded ones.
 
 ## Check for drift (local gate)
 

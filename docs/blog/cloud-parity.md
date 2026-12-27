@@ -31,7 +31,7 @@ The interesting part is when things run. A cloud environment gives you two momen
 Stage one runs once, as root, at container-build time, and gets cached. This is where system packages and the expensive marketplace clone happen. Two repo-agnostic steps live here:
 
 * Fix apt. The base image pre-bakes some third-party PPAs whose host is off the trusted network tier and returns 403, which makes `apt-get update` report a partial failure. The script disables those PPAs first and keeps update/install non-fatal, so a flaky repo can't abort the whole setup.
-* Install my default plugins, so they are on disk before the session takes its snapshot of available skills and hooks. `install` also enables them for every repo in that environment, and that's the point: a repo I never set up still gets my conventions, instead of silently running without them. Only the plugins that make sense everywhere go here. One that keeps a log per repo stays off until a repo turns it on, and any repo can turn a default off in its own settings.
+* Install my default plugins, so they are on disk before the session takes its snapshot of available skills and hooks. `install` also enables them for every repo in that environment, so a repo I never set up still gets my conventions. If an install fails, the script logs a warning and carries on, and only repos with the seed recover in-session. Only plugins that make sense everywhere go here: my quest-log plugin stays off until a repo turns it on, and any repo can turn a default off in its own settings.
 
 Stage two runs in-session, as the normal user, every cold start. This is the rescue. The build-time pre-warm only fires if the agent CLI is on PATH at setup time, and in some environments it isn't. So a session-start hook re-attempts the clones, detached, so it never blocks the session. The harness lazy-registers a plugin mid-session once its clone lands.
 
@@ -60,7 +60,7 @@ There's also a conventions backstop. My shared conventions normally arrive throu
 
 ## The trust boundary
 
-The recipe file drives `marketplace add` and `install` of whatever it names, on every cold session, detached, with no approval step. That's real power, so it gets treated like any other committed code: changes go through PR review, and only trusted marketplaces go in. My own config repo is pinned to live HEAD, which is an accepted exposure I've made eyes-open.
+The recipe file drives `marketplace add` and `install` of whatever it names, on every cold session, detached, with no approval step. That's real power, so it gets treated like any other committed code: changes go through PR review, and only trusted marketplaces go in. My own config repo is pinned to live HEAD, which is an accepted exposure I've made eyes-open. The setup script widens it: that HEAD, hooks included, is installed for every repo in the environment, not just the ones I've set up.
 
 ## What I'd take away from this
 

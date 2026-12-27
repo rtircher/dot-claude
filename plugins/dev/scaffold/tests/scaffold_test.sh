@@ -74,9 +74,10 @@ if bash "$scaffold" --check "$target" >/dev/null 2>&1; then printf "  FAIL: drif
 echo "case: --check warns when enabledPlugins has no matching recipe"
 bash "$scaffold" "$target" >/dev/null 2>&1   # restore clean vendored files
 printf "marketplace-add rtircher/dot-claude\n" > "$target/.claude/cloud/cloud-parity-recipes"
-tmp="$(mktemp)"; jq '.enabledPlugins["superpowers@claude-plugins-official"]=true' "$target/.claude/settings.json" > "$tmp" && mv "$tmp" "$target/.claude/settings.json"
+tmp="$(mktemp)"; jq '.enabledPlugins["superpowers@claude-plugins-official"]=true | .enabledPlugins["opted-out@other-market"]=false' "$target/.claude/settings.json" > "$tmp" && mv "$tmp" "$target/.claude/settings.json"
 out="$(bash "$scaffold" --check "$target" 2>&1 || true)"
 assert_contains "$out" "superpowers@claude-plugins-official" "consistency warning names the unmatched plugin"
+assert_not_contains "$out" "opted-out@other-market" "a plugin set to false needs no recipe"
 
 echo "case: consistency reads a recipe with no trailing newline (gate not fooled)"
 bash "$scaffold" "$target" >/dev/null 2>&1

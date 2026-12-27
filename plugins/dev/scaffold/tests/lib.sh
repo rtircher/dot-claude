@@ -39,14 +39,14 @@ add_install_clone() { # <home> <market> <plugin> <file>
   add_fake_clone "$1" "cache/$2/$3/5.1.0/$4"
 }
 
-# make_fake_claude <bindir> <logfile>: put a `claude` on PATH that appends its argv
-# (one space-joined line) to <logfile> and exits 0.
+# make_fake_claude <bindir> <logfile> [exit-code]: put a `claude` on PATH that appends
+# its argv (one space-joined line) to <logfile> and exits with exit-code (default 0).
 make_fake_claude() {
   mkdir -p "$1"
   {
     printf '#!/usr/bin/env bash\n'
     printf 'printf "%%s\\n" "$*" >> %q\n' "$2"
-    printf 'exit 0\n'
+    printf 'exit %s\n' "${3:-0}"
   } > "$1/claude"
   chmod +x "$1/claude"
 }

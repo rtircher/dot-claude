@@ -243,7 +243,7 @@ check_consistency() {
     case " $recipe_installs " in *" $key "*) continue ;; esac
     echo "  [warn] enabledPlugins '$key' has no matching recipe (marketplace-add */$market or install $key); it may never clone on a cold session"
     issues=$((issues+1))
-  done < <(jq -r '(.enabledPlugins // {}) | keys[]' "$f" 2>/dev/null)
+  done < <(jq -r '(.enabledPlugins // {}) | to_entries[] | select(.value != false) | .key' "$f" 2>/dev/null)
   [ "$issues" -eq 0 ] && echo "  [ok] enabledPlugins and recipes agree"
   return 0
 }
