@@ -4,6 +4,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 script="$here/../cloud-parity/session-start.sh"
+# The hook reads this var, and cloud environments set it; each case sets its own.
+unset GIT_AUTHOR_EMAIL
 
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 home="$(make_fake_home "$work/home")"
