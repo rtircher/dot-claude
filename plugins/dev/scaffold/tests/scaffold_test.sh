@@ -35,6 +35,15 @@ for f in .claude/cloud/cloud-setup.sh .claude/cloud/session-start.sh .claude/clo
     && printf "  ok: stamped %s\n" "$f" || { printf "  FAIL: unstamped %s\n" "$f"; failures=$((failures+1)); }
 done
 
+echo "case: run from a plugin cache, the stamp is the cache version, even inside another git repo"
+home="$work/home"; cached="$home/.claude/plugins/cache/dot-claude/dev/0123456789ab"
+mkdir -p "$cached"; cp -R "$here/.." "$cached/scaffold"
+git -C "$home" init -q
+git -C "$home" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m decoy
+fromcache="$work/fromcache"; mkdir -p "$fromcache"
+bash "$cached/scaffold/init-cloud-parity.sh" "$fromcache" >/dev/null 2>&1
+assert_contains "$(sed -n 2p "$fromcache/.claude/cloud/session-start.sh")" "dot-claude @ 0123456789ab." "cache version stamped"
+
 echo "case: copied scripts stay valid bash (stamp inserted after the shebang)"
 head -1 "$target/.claude/cloud/ensure-plugins.sh" | grep -q '^#!/usr/bin/env bash' && printf "  ok: shebang intact on line 1\n" || { printf "  FAIL: shebang moved\n"; failures=$((failures+1)); }
 bash -n "$target/.claude/cloud/ensure-plugins.sh" && printf "  ok: stamped script parses\n" || { printf "  FAIL: stamped script broken\n"; failures=$((failures+1)); }

@@ -64,7 +64,14 @@ declare -a LEGACY_AUTHORED=(
 
 die() { echo "init-cloud-parity: $*" >&2; exit 1; }
 
-dot_claude_sha() { git -C "$source_dir" rev-parse HEAD 2>/dev/null || echo "unknown"; }
+# An installed plugin is not a git checkout; Claude Code names its root after the
+# short commit SHA (cache/dot-claude/dev/<sha>). That name is checked before git so
+# a ~/.claude kept in someone's dotfiles repo never supplies an unrelated HEAD.
+dot_claude_sha() {
+  local version; version="$(basename "$(dirname "$source_dir")")"
+  if [[ "$version" =~ ^[0-9a-f]{12,40}$ ]]; then echo "$version"; return; fi
+  git -C "$source_dir" rev-parse HEAD 2>/dev/null || echo "unknown"
+}
 
 # stamp_copy <src> <dst> <sha>: copy src to dst, inserting the provenance line. It
 # goes on line 2 when line 1 is a shebang (every current seed), else line 1, so a
