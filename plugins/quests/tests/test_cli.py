@@ -362,6 +362,21 @@ class CliTest(unittest.TestCase):
         chain = json.loads(out)["sessions"][0]["chain"]
         self.assertEqual([c["title"] for c in chain], ["Parent work", "Side quest"])
 
+    def test_show_json_says_whether_a_quest_is_ready_to_take(self):
+        self.init_same()
+        _, out, _ = self.run_cli("add", "Set up backups")
+        tid = out.strip().split()[0]
+
+        def ready():
+            return json.loads(self.run_cli("show", tid, "--json")[1])["ready"]
+
+        self.assertIs(ready(), True)
+        self.run_cli("take", tid, "--session", "s1")
+        self.assertIs(ready(), False)
+        self.run_cli("drop", tid, "--session", "s1")
+        self.run_cli("status", tid, "blocked")
+        self.assertIs(ready(), False)
+
     def test_status_note_link_drop(self):
         self.init_same()
         _, out, _ = self.run_cli("add", "Set up backups")

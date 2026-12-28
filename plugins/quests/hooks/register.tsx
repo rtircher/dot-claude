@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-import { renderGlance, textBar, barSvg, ruleSvg, ticketDetail, goalTickets, fileLink, bandText, moveArgs, MOVES } from './render.mjs'
+import { renderGlance, textBar, barSvg, ruleSvg, ticketDetail, goalTickets, fileLink, bandText, moveArgs, MOVES, startArgs, startNote } from './render.mjs'
 
 const PANE = 'quests-glance'
 const POLL_MS = 30_000
@@ -17,6 +17,12 @@ let note: string | null = null // stale / busy note shown over the last good vie
 let sessionId = ''
 let detail: string[] | null = null
 let detailId: string | null = null
+let detailQuest: any = null
+// The quest a session was started for from this detail view: its button stays
+// hidden until the quest is opened again, since the claim shows up only later.
+let startedId: string | null = null
+// How the last start went, drawn in the button's place.
+let startMsg: { text: string, failed: boolean } | null = null
 let fullLog: string | null = null
 // One refresh at a time; a request made during one runs again right after it.
 let running: Promise<void> | null = null
@@ -82,6 +88,8 @@ async function refreshOnce($: any) {
     note = summaryNow ? `stale: ${why}` : `Quest log unavailable: ${why}`
   }
   redraw($)
+  // Keep an open quest current, so Start session goes away once someone claims it.
+  if (timer && detailId) await loadDetail($, detailId)
 }
 
 async function openPane($: any) {
@@ -106,16 +114,56 @@ async function moveItem($: any, kind: 'quest' | 'main', id: string, dir: string)
   redraw($)
 }
 
-async function showTicket($: any, id: string) {
-  detailId = id
-  moveNote = null
+// No `quest take` here: the new session claims the quest, so this one never holds it.
+async function startSession($: any, t: any) {
+  if (!t || startedId === t.id) return
+  startedId = t.id
+  startMsg = { text: 'Starting a session...', failed: false }
+  redraw($)
+  let msg: string
+  let failed = false
+  try {
+    const r = await $.mcp.call('ccd_session', 'start_session', startArgs(t))
+    failed = r.isError
+    msg = startNote(t.id, r)
+  } catch (err: any) {
+    failed = true
+    const why = String(err?.message || err).split('\n')[0]
+    msg = `Could not start a session from here (${why}). Open one and say: work on quest ${t.id}`
+  }
+  if (failed && startedId === t.id) startedId = null
+  // The user may have left this quest while the app was answering.
+  if (detailId === t.id) startMsg = { text: msg, failed }
+  else moveNote = msg
+  redraw($)
+}
+
+// Read the open quest. An answer for a quest no longer on screen is dropped.
+async function loadDetail($: any, id: string) {
+  let q: any = null
   try {
     const r = await quest($, ['show', id, '--json', '--session', await ensureSession($)])
-    detail = r.exitCode === 0 ? ticketDetail(JSON.parse(r.stdout)) : [`Could not load ${id}`]
+    if (r.exitCode === 0) q = JSON.parse(r.stdout)
   } catch {
+    q = null
+  }
+  if (detailId !== id) return
+  if (q) {
+    detailQuest = q
+    detail = ticketDetail(q)
+  } else if (!detailQuest) {
     detail = [`Could not load ${id}`]
   }
   redraw($)
+}
+
+async function showTicket($: any, id: string) {
+  detailId = id
+  detailQuest = null
+  startedId = null
+  startMsg = null
+  moveNote = null
+  await loadDetail($, id)
 }
 
 async function openFull($: any) {
@@ -194,6 +242,12 @@ export const register: Register = on => {
         <Box flexDirection="column" gap={1}>
           <Button key="back" onPress={() => { detail = null; detailId = null; moveNote = null; redraw($) }}>Back</Button>
           <Text {...strong}>{head}</Text>
+          {startMsg && <Text {...strong} color={startMsg.failed ? 'warning' : 'suggestion'}>{startMsg.text}</Text>}
+          {detailQuest?.ready && startedId !== detailId && (
+            <Box flexDirection="row">
+              <Button key="start-session" variant="primary" onPress={() => startSession($, detailQuest)}>Start session</Button>
+            </Box>
+          )}
           {detailId && (
             <Box flexDirection="row" gap={1}>
               {MOVES.map(m => (

@@ -147,6 +147,36 @@ export function moveArgs(kind, id, dir) {
   return kind === 'main' ? ['main', 'move', id, `--${dir}`] : ['move', id, `--${dir}`]
 }
 
+// Arguments for the app's start_session tool. The first line names the quest id,
+// which is what lets the prompt through the Encumbrance gate. The title is text
+// anyone with the log can write, so it names the session and stays out of the
+// prompt, which the new session reads as the user's own words.
+export function startArgs(t) {
+  if (!/^t-[a-z0-9]{5}$/.test(t.id)) throw new Error(`bad quest id: ${t.id}`)
+  return {
+    title: String(t.title).replace(/\s+/g, ' ').trim(),
+    initiation: 'user_asked',
+    context: 'fresh',
+    background:
+      `The user pressed Start session on quest ${t.id} in this repo's shared quest log. ` +
+      'The goal is to finish that quest; its details are in the log.',
+    prompt: [
+      `Work on quest ${t.id}.`,
+      '',
+      `Use the quests:log skill. Claim it first with \`quest take ${t.id}\`; if that is refused, stop and tell me who holds it.`,
+      `Then read its title, notes and links with \`quest show ${t.id}\` and start the work.`,
+    ].join('\n'),
+  }
+}
+
+// The app starts the session at once (session_id) or leaves a card for the user to start.
+export function startNote(id, result) {
+  const text = (result.content || []).map((c) => c.text || '').join('\n').trim()
+  if (result.isError) return `Could not start a session: ${text.split('\n')[0] || 'unknown error'}`
+  if (/session_id"?\s*[:=]\s*"?\w/.test(text)) return `Session started for ${id}. Look for it in your session list.`
+  return `Session for ${id} is ready: start it from the card in the chat.`
+}
+
 export function fileLink(path) {
   return 'file://' + encodeURI(path).replace(/[()]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 }

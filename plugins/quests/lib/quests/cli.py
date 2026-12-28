@@ -287,7 +287,7 @@ def _cmd_show(ctx: _Ctx) -> int:
     lines += [f"  {e.at} ({e.session}) {e.text}" for e in t.log]
     skipped = asks.skipped_answers(t)
     lines += [f"skipped answer (by {x.by}, for {x.ask}, which had closed): {x.answer}" for x in skipped]
-    ctx.emit({**dataclasses.asdict(t), "skipped": [dataclasses.asdict(x) for x in skipped]}, "\n".join(lines))
+    ctx.emit({**dataclasses.asdict(t), "ready": views.is_ready(qlog, t), "skipped": [dataclasses.asdict(x) for x in skipped]}, "\n".join(lines))
     return 0
 
 
