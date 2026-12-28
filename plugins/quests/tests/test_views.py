@@ -126,6 +126,12 @@ class ViewsTest(unittest.TestCase):
         s = self.summ(b, {"s1": hb()})
         self.assertEqual([c["id"] for c in s["sessions"][0]["chain"]], ["A", "B", "C"])
 
+    def test_session_carries_the_main_quest_it_is_on_now(self):
+        goals = [Goal("g1", "One", 1, []), Goal("g2", "Two", 2, [])]
+        b = qlog(tk("x", goal="g1", status="in_progress", owner=own(hours_ago=3)),
+                 tk("y", goal="g2", status="in_progress", owner=own(hours_ago=1)), goals=goals)
+        self.assertEqual(self.summ(b, {"s1": hb()})["sessions"][0]["goal"], "g2")
+
     def test_chain_cycle_guard(self):
         b = qlog(tk("A", parent="B"), tk("B", parent="A", status="in_progress", owner=own()))
         s = self.summ(b, {"s1": hb()})

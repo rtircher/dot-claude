@@ -28,7 +28,7 @@ Note: pushed quest content (titles, notes, links) is visible to anyone with acce
 
 ## Commands
 
-- `/quests` opens the Quest log pane (desktop app): main quests, live sessions, and next quests at a glance. Click a quest that is ready (todo, unclaimed, unblocked) and press **Start session** to open a new session on it; that session claims the quest. The app either starts it at once or leaves a card in the chat to start it from.
+- `/quests` opens the Quest log pane (desktop app): one list grouped by main quest, each group holding its sessions in progress and its ready quests (todo, unclaimed, unblocked), with work outside an open main quest under **Other quests**. Press **►** on a ready quest to open a new session on it, or open the quest and press **Start session**; that session claims the quest. The app either starts it at once or leaves a card in the chat to start it from. **Reorder main quests** hides the quest rows and shows move arrows under each main quest until you press **Done reordering**.
 - `/quests:log` is the skill Claude uses to read and update the log. It also triggers on its own when you ask "what's next" or park a side quest.
 
 The skill must not be named `quests`: a skill named after its plugin takes the bare `/quests`, and the engine then refuses to register the pane command. `hooks/commands.test.mjs` guards this.

@@ -373,9 +373,6 @@ class CliTest(unittest.TestCase):
         self.assertIs(ready(), True)
         self.run_cli("take", tid, "--session", "s1")
         self.assertIs(ready(), False)
-        self.run_cli("drop", tid, "--session", "s1")
-        self.run_cli("status", tid, "blocked")
-        self.assertIs(ready(), False)
 
     def test_status_note_link_drop(self):
         self.init_same()

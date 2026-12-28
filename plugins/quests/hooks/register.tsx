@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-import { renderGlance, textBar, barSvg, ruleSvg, ticketDetail, goalTickets, fileLink, bandText, moveArgs, MOVES, startArgs, startNote } from './render.mjs'
+import { renderGlance, textBar, barSvg, ruleSvg, ticketDetail, fileLink, bandText, moveArgs, moveLabel, MOVES, startArgs, startNote, startFailure, mayBeReady, pruneStarts, forgetSettledStarts } from './render.mjs'
 
 const PANE = 'quests-glance'
 const POLL_MS = 30_000
@@ -8,6 +8,8 @@ const POLL_MS = 30_000
 const BAND_POLL_MS = 60_000
 // Cells the band's [ Open ] button and the gap before it take.
 const BAND_BUTTON_CELLS = 10
+const START_ANSWER_MS = 60_000
+const NO_ANSWER = 'No answer from the app yet. Check your session list and the chat before trying again.'
 
 // Pane-local state. Lives for one load of the module; the quest log itself is
 // always re-read through the CLI.
@@ -15,14 +17,12 @@ let summaryNow: any = null // last good summary
 let noQuests = false
 let note: string | null = null // stale / busy note shown over the last good view
 let sessionId = ''
-let detail: string[] | null = null
+let detail: any = null // the open quest: ticketDetail's object, or { id, error }
 let detailId: string | null = null
-let detailQuest: any = null
-// The quest a session was started for from this detail view: its button stays
-// hidden until the quest is opened again, since the claim shows up only later.
-let startedId: string | null = null
-// How the last start went, drawn in the button's place.
-let startMsg: { text: string, failed: boolean } | null = null
+// How each start went, by quest id: { state, text }, plus when it was answered.
+type Start = { state: string, text: string, at?: number }
+const starts = new Map<string, Start>()
+const isInFlight = (s?: Start) => s?.state === 'starting' || s?.state === 'started'
 let fullLog: string | null = null
 // One refresh at a time; a request made during one runs again right after it.
 let running: Promise<void> | null = null
@@ -31,7 +31,9 @@ let rerun = false
 let moveNote: string | null = null
 let timer: { cancel: () => void } | null = null
 let bandTimer: { cancel: () => void } | null = null
-const expanded = new Set<string>()
+const toggled = new Map<string, boolean>() // group id -> open, as the user left it
+const showAll = new Set<string>() // groups listing every ready quest
+let reorder = false
 
 function redraw($: any) {
   $.ui.invalidate('ui.render')
@@ -62,11 +64,11 @@ async function ensureSession($: any) {
 }
 
 async function refreshOnce($: any) {
+  let fresh = false
   try {
     await ensureSession($)
-    // Goals are expanded from the full ready list; otherwise the default 5.
-    const limit = expanded.size > 0 ? '100' : '5'
-    const r = await quest($, ['log', '--json', '--next-limit', limit, '--session', sessionId])
+    // The band's polls read the full list too, so the pane opens on a complete view.
+    const r = await quest($, ['log', '--json', '--next-limit', '100', '--session', sessionId])
     if (r.exitCode === 2) {
       noQuests = true
       summaryNow = null
@@ -82,6 +84,7 @@ async function refreshOnce($: any) {
       noQuests = false
       summaryNow = JSON.parse(r.stdout)
       note = null
+      fresh = true
     }
   } catch (err: any) {
     const why = String(err?.message || err).split('\n')[0]
@@ -90,9 +93,15 @@ async function refreshOnce($: any) {
   redraw($)
   // Keep an open quest current, so Start session goes away once someone claims it.
   if (timer && detailId) await loadDetail($, detailId)
+  // Prune after the detail read: pruning first would let a stale detail offer Start on a claimed quest.
+  if (fresh) {
+    pruneStarts(starts, summaryNow)
+    redraw($)
+  }
 }
 
 async function openPane($: any) {
+  forgetSettledStarts(starts, await $.clock.now())
   await $.ui.open({ id: PANE, title: 'Quest log' })
   // Poll only while the pane is open; ui.close stops it.
   if (!timer) timer = $.clock.every(POLL_MS, () => refresh($))
@@ -115,30 +124,30 @@ async function moveItem($: any, kind: 'quest' | 'main', id: string, dir: string)
 }
 
 // No `quest take` here: the new session claims the quest, so this one never holds it.
-async function startSession($: any, t: any) {
-  if (!t || startedId === t.id) return
-  startedId = t.id
-  startMsg = { text: 'Starting a session...', failed: false }
+// Nothing may be awaited before the call: the app starts at once only right after a press.
+async function startSession($: any, t: { id: string, title: string }) {
+  if (isInFlight(starts.get(t.id))) return
+  const mine: Start = { state: 'starting', text: 'Starting...' }
+  starts.set(t.id, mine)
   redraw($)
-  let msg: string
-  let failed = false
-  try {
-    const r = await $.mcp.call('ccd_session', 'start_session', startArgs(t))
-    failed = r.isError
-    msg = startNote(t.id, r)
-  } catch (err: any) {
-    failed = true
-    const why = String(err?.message || err).split('\n')[0]
-    msg = `Could not start a session from here (${why}). Open one and say: work on quest ${t.id}`
-  }
-  if (failed && startedId === t.id) startedId = null
-  // The user may have left this quest while the app was answering.
-  if (detailId === t.id) startMsg = { text: msg, failed }
-  else moveNote = msg
+  // An async function runs up to its first await at once, so the call is made within the press.
+  const answer = (async () => startNote(t.id, await $.mcp.call('ccd_session', 'start_session', startArgs(t))))()
+    .catch((err: any) => startFailure(t.id, err))
+  const giveUp = $.clock.after(START_ANSWER_MS, () => {
+    starts.set(t.id, { state: 'failed', text: NO_ANSWER })
+    redraw($)
+  })
+  const note: Start = await answer
+  giveUp.cancel()
+  const at = await $.clock.now()
+  // A late answer replaces the timeout note, but only a started session outranks a newer press.
+  const current = starts.get(t.id)
+  if (note.state !== 'started' && current !== mine && isInFlight(current)) return
+  starts.set(t.id, { ...note, at })
   redraw($)
 }
 
-// Read the open quest. An answer for a quest no longer on screen is dropped.
+// The user may navigate away mid-read, so a late answer is dropped. A failed re-read keeps what is on screen.
 async function loadDetail($: any, id: string) {
   let q: any = null
   try {
@@ -148,20 +157,14 @@ async function loadDetail($: any, id: string) {
     q = null
   }
   if (detailId !== id) return
-  if (q) {
-    detailQuest = q
-    detail = ticketDetail(q)
-  } else if (!detailQuest) {
-    detail = [`Could not load ${id}`]
-  }
+  if (q) detail = ticketDetail(q, summaryNow)
+  else if (detail?.id !== id) detail = { id, error: `Could not load ${id}` }
+  else detail.ready = detail.ready && Boolean(summaryNow) && mayBeReady(summaryNow, id)
   redraw($)
 }
 
 async function showTicket($: any, id: string) {
   detailId = id
-  detailQuest = null
-  startedId = null
-  startMsg = null
   moveNote = null
   await loadDetail($, id)
 }
@@ -225,53 +228,181 @@ export const register: Register = on => {
     const note2 = gfx ? { size: 'footnote' } : {}
     const count = gfx ? { size: 'footnote', tabular: true } : {}
     const strong = gfx ? { weight: 'semibold' } : { bold: true }
-    const heading = (key: string, text: string) => (
-      <Text key={key} {...small} {...strong} dimColor>{text}</Text>
-    )
+    const titleStyle = gfx ? { size: 'heading', weight: 'semibold' } : { bold: true }
     const rule = (key: string) => gfx && <Svg key={key} source={ruleSvg()} alt="" height={1} />
+
+    // Feedback must not be missed.
+    const feedback = (key: string, s: Start) => (
+      <Text key={key} {...strong} color={s.state === 'failed' ? 'warning' : 'suggestion'}>
+        {s.state === 'started' ? `✓ ${s.text}` : s.text}
+      </Text>
+    )
+
+    const hoverHint = (text: string) => (
+      <Box display="none" hover={{ display: 'flex' }}><Text {...small} dimColor>{text}</Text></Box>
+    )
+
+    const moveButtons = (kind: 'quest' | 'main', id: string, key: string, name?: string) =>
+      MOVES.map(m => (
+        <Button key={`${key}-${m.dir}`} label={moveLabel(m.dir, name)} onPress={() => moveItem($, kind, id, m.dir)}>
+          <Text>{m.glyph}</Text>
+        </Button>
+      ))
 
     if (noQuests) return <Text dimColor>No quest log for this repo. Ask Claude to set up quests.</Text>
     if (!summaryNow) return <Text dimColor>{note || 'Loading the quest log...'}</Text>
 
-    const summary = summaryNow
-    const vm = renderGlance(summary, { currentSession: sessionId })
-
     if (detail) {
-      const [head, ...rest] = detail
+      const d = detail
+      const start = starts.get(d.id)
       return (
         <Box flexDirection="column" gap={1}>
-          <Button key="back" onPress={() => { detail = null; detailId = null; moveNote = null; redraw($) }}>Back</Button>
-          <Text {...strong}>{head}</Text>
-          {startMsg && <Text {...strong} color={startMsg.failed ? 'warning' : 'suggestion'}>{startMsg.text}</Text>}
-          {detailQuest?.ready && startedId !== detailId && (
+          <Box flexDirection="row">
+            <Button key="back" plain dimColor label="‹ All quests" onPress={() => { detail = null; detailId = null; moveNote = null; redraw($) }} />
+          </Box>
+          <Box flexDirection="column">
+            <Text {...titleStyle}>{d.error || d.title}</Text>
+            {d.meta && <Text {...note2} dimColor>{d.meta}</Text>}
+            {d.owner && <Text {...note2} dimColor>{d.owner}</Text>}
+          </Box>
+          {d.parent && (
             <Box flexDirection="row">
-              <Button key="start-session" variant="primary" onPress={() => startSession($, detailQuest)}>Start session</Button>
+              <Button key="parent" plain label={`Side quest of ${d.parent}`} onPress={() => showTicket($, d.parent)} />
             </Box>
           )}
-          {detailId && (
-            <Box flexDirection="row" gap={1}>
-              {MOVES.map(m => (
-                <Button key={`mv-${m.dir}`} onPress={() => moveItem($, 'quest', detailId!, m.dir)}>{m.label}</Button>
+          {start && feedback('start-note', start)}
+          {d.ready && !isInFlight(start) && (
+            <Box flexDirection="row">
+              <Button key="start-session" variant="primary" onPress={() => startSession($, d)}>Start session</Button>
+            </Box>
+          )}
+          {d.notes?.length > 0 && (
+            <Box flexDirection="column" gap={1}>
+              <Text {...strong}>Notes</Text>
+              {d.notes.map((n: any, i: number) => (
+                <Box key={`note-${i}`} flexDirection="column">
+                  <Text {...note2}>{n.text}</Text>
+                  <Text {...small} dimColor>{n.date}</Text>
+                </Box>
               ))}
             </Box>
           )}
+          {d.links?.length > 0 && (
+            <Box flexDirection="column">
+              <Text {...strong}>Links</Text>
+              {d.links.map((l: string, i: number) => <Text key={`link-${i}`} {...note2}>{l}</Text>)}
+            </Box>
+          )}
+          <Box flexDirection="row" gap={1}>
+            <Text {...note2} dimColor>Order in main quest</Text>
+            {moveButtons('quest', d.id, 'mv')}
+          </Box>
           {moveNote && <Text {...note2} dimColor>{moveNote}</Text>}
-          <Box flexDirection="column">
-            {rest.map((l, i) => <Text key={`d${i}`} {...note2} dimColor={l.startsWith('  ')}>{l}</Text>)}
+        </Box>
+      )
+    }
+
+    const vm = renderGlance(summaryNow, { toggled, showAll })
+    const canReorder = vm.groups.some(g => !g.other)
+    // With no main quest shown there is no button to leave reorder mode.
+    const reordering = reorder && canReorder
+
+    const toggleGroup = (id: string, open: boolean) => {
+      moveNote = null
+      toggled.set(id, !open)
+      redraw($)
+    }
+
+    const runningRow = (r: any) => (
+      <Box key={`s-${r.session}`} flexDirection="row" gap={1}>
+        <Text color={r.warn ? 'warning' : 'suggestion'}>●</Text>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+          <Button key={`c-${r.session}-${r.id}`} plain label={r.title} onPress={() => showTicket($, r.id)} />
+          {/* App surfaces inset a Button's text by about a cell; the caption lines up with it. */}
+          <Box paddingLeft={gfx ? 1 : 0}><Text {...small} dimColor>{r.label}</Text></Box>
+        </Box>
+        <Box flexShrink={0}>
+          <Box flexDirection="row" gap={1}>
+            {hoverHint(r.hint)}
+            {r.warn
+              ? <Text {...small} color="warning">{r.badge}</Text>
+              : <Text {...small} dimColor>{r.badge}</Text>}
+          </Box>
+        </Box>
+      </Box>
+    )
+
+    const startButton = (t: any) => {
+      const label = starts.get(t.id)?.state === 'failed'
+        ? `Try again: start a session on ${t.title}`
+        : `Start a session on: ${t.title}`
+      // U+25BA, unlike U+25B6, has no emoji form, so it needs no variation selector.
+      return (
+        <Button key={`start-${t.id}`} {...(gfx ? {} : { plain: true })} label={label} onPress={() => startSession($, t)}>
+          {gfx ? <Text>►</Text> : <Text color="suggestion"> ► </Text>}
+        </Button>
+      )
+    }
+
+    const readyRow = (t: any) => {
+      const start = starts.get(t.id)
+      return (
+        <Box key={`r-${t.id}`} flexDirection="row" gap={1}>
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+            <Button key={`n-${t.id}`} plain label={t.title} onPress={() => showTicket($, t.id)} />
+            {(start?.state === 'card' || start?.state === 'failed') && (
+              <Box paddingLeft={gfx ? 1 : 0}>{feedback(`f-${t.id}`, start)}</Box>
+            )}
+          </Box>
+          <Box flexDirection="row" flexShrink={0} gap={1}>
+            {!isInFlight(start) && hoverHint('Start a session')}
+            {start?.state === 'starting' ? <Text {...strong}>{start.text}</Text>
+              : start?.state === 'started' ? <Text {...strong} color="suggestion">✓ Started</Text>
+                : startButton(t)}
           </Box>
         </Box>
       )
     }
 
-    const toggleGoal = (id: string) => {
-      moveNote = null
-      expanded.has(id) ? expanded.delete(id) : expanded.add(id)
-      redraw($)
-      void refresh($)
+    const group = (g: any) => {
+      const rows = [...g.running.map(runningRow), ...g.ready.map(readyRow)]
+      return (
+        <Box key={`g-${g.id}`} flexDirection="column" gap={gfx ? 'sm' : 0}>
+          <Box flexDirection="row" justifyContent="space-between" gap={1}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Button key={`goal-${g.id}`} plain label={`${g.title}, ${g.open ? 'open' : 'closed'}`} onPress={() => toggleGroup(g.id, g.open)}>
+                <Text {...strong}>{g.open ? '▾' : '▸'} {g.title}</Text>
+              </Button>
+            </Box>
+            <Box flexShrink={0}>
+              <Text {...count} dimColor>{g.right}</Text>
+            </Box>
+          </Box>
+          {!g.other && (gfx
+            ? <Svg source={barSvg(g.fraction)} alt={`${g.title}: ${Math.round(g.fraction * 100)}% done`} height={4} />
+            : <Text color="suggestion">{textBar(g.fraction)}</Text>)}
+          {!g.other && reordering && (
+            <Box flexDirection="row" gap={1}>
+              {moveButtons('main', g.id, `gm-${g.id}`, g.title)}
+            </Box>
+          )}
+          {g.open && !reordering && (
+            <Box key={`rows-${g.id}`} flexDirection="column" gap={gfx ? 1 : 0} paddingLeft={gfx ? 0 : 2}>
+              {rows.flatMap((row, i) => (i > 0 ? [rule(`rule-${g.id}-${i}`), row] : [row]))}
+              {rows.length === 0 && <Text {...note2} dimColor>No ready quests</Text>}
+              {g.hidden > 0 && (
+                <Box flexDirection="row">
+                  <Button key={`more-${g.id}`} plain dimColor label={`Show ${g.hidden} more`} onPress={() => { showAll.add(g.id); redraw($) }} />
+                </Box>
+              )}
+            </Box>
+          )}
+        </Box>
+      )
     }
 
     return (
-      <Box flexDirection="column" gap={2}>
+      <Box flexDirection="column" gap={gfx ? 2 : 1}>
         {(note || moveNote || vm.formatError || vm.notice || vm.unsynced) && (
           <Box flexDirection="column">
             {note && <Text {...note2} dimColor>{note}</Text>}
@@ -281,93 +412,14 @@ export const register: Register = on => {
             {vm.unsynced && !vm.notice && <Text {...note2} color="warning">unsynced: showing the last known quest log</Text>}
           </Box>
         )}
-        {vm.sections.map(sec => {
-          if (sec.kind === 'project') {
-            return (
-              <Box key="project" flexDirection="column" gap={1}>
-                {heading('project-h', sec.heading)}
-                {sec.bars.map(b => (
-                  <Box key={`g-${b.id}`} flexDirection="column">
-                    <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                      <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                        <Button key={`goal-${b.id}`} plain label={b.title} onPress={() => toggleGoal(b.id)} />
-                      </Box>
-                      <Box flexShrink={0}>
-                        <Text {...count} dimColor>{b.label}</Text>
-                      </Box>
-                    </Box>
-                    {gfx
-                      ? <Svg source={barSvg(b.fraction)} alt={`${b.title}: ${b.label} done`} height={6} />
-                      : <Text color="suggestion">{textBar(b.fraction)}</Text>}
-                    {expanded.has(b.id) && (
-                      <Box flexDirection="column" paddingLeft={2} marginTop={1}>
-                        <Box flexDirection="row" gap={1}>
-                          <Text {...note2} dimColor>Move main quest:</Text>
-                          {MOVES.map(m => (
-                            <Button key={`gm-${b.id}-${m.dir}`} plain dimColor label={m.label} onPress={() => moveItem($, 'main', b.id, m.dir)} />
-                          ))}
-                        </Box>
-                        {goalTickets(summary, b.id).length === 0
-                          ? <Text {...note2} dimColor>no ready quests in this main quest</Text>
-                          : goalTickets(summary, b.id).map((t: any) => (
-                              <Button key={`gt-${t.id}`} plain dimColor label={t.title} onPress={() => showTicket($, t.id)} />
-                            ))}
-                      </Box>
-                    )}
-                  </Box>
-                ))}
-              </Box>
-            )
-          }
-          if (sec.kind === 'sessions') {
-            return (
-              <Box key="sessions" flexDirection="column" gap={1}>
-                {heading('sessions-h', sec.heading)}
-                {sec.sessions.map((s, si) => (
-                  <Box key={`s-${s.session}`} flexDirection="column" gap={1}>
-                    {si > 0 && rule(`sr-${s.session}`)}
-                    <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                      <Text {...small} {...strong} color="suggestion">{s.label}</Text>
-                      {s.warn
-                        ? <Text {...small} color="warning">{s.badge}</Text>
-                        : <Text {...small} dimColor>{s.badge}</Text>}
-                    </Box>
-                    <Box flexDirection="row" gap={1}>
-                      <Box width={1} backgroundColor="suggestion" />
-                      <Box flexDirection="column">
-                        {s.chain.map(c =>
-                          gfx && c.current
-                            ? (
-                                <Button key={`c-${s.session}-${c.id}`} plain label={c.text} onPress={() => showTicket($, c.id)}>
-                                  <Text weight="semibold">{c.text}</Text>
-                                </Button>
-                              )
-                            : <Button key={`c-${s.session}-${c.id}`} plain dimColor={c.muted} label={c.text} onPress={() => showTicket($, c.id)} />,
-                        )}
-                      </Box>
-                    </Box>
-                  </Box>
-                ))}
-              </Box>
-            )
-          }
-          return (
-            <Box key="next" flexDirection="column" gap={1}>
-              {heading('next-h', sec.heading)}
-              {sec.items.map((t, i) => (
-                <Box key={`n-${t.id}`} flexDirection="column" gap={1}>
-                  {i > 0 && rule(`nr-${t.id}`)}
-                  <Button key={`nb-${t.id}`} plain label={t.title} onPress={() => showTicket($, t.id)} />
-                </Box>
-              ))}
-              {sec.more && rule('nr-more')}
-              {sec.more && <Text {...note2} dimColor>{sec.more}</Text>}
-            </Box>
-          )
-        })}
+        {vm.groups.map(group)}
+        {vm.more && <Text {...note2} dimColor>{vm.more}</Text>}
         <Box flexDirection="column" gap={1}>
-          <Box flexDirection="row">
-            <Button key="full" onPress={() => openFull($)}>Full quest log</Button>
+          <Box flexDirection="row" gap={3}>
+            <Button key="full" plain dimColor label="Open the full log" onPress={() => openFull($)} />
+            {canReorder && (
+              <Button key="reorder" plain dimColor label={reorder ? 'Done reordering' : 'Reorder main quests'} onPress={() => { reorder = !reorder; moveNote = null; redraw($) }} />
+            )}
           </Box>
           {fullLog && <Markdown text={fullLog} />}
         </Box>

@@ -30,3 +30,6 @@ jobs:
 
       - name: Run glance pane tests
         run: node --test plugins/quests/hooks/render.test.mjs plugins/quests/hooks/commands.test.mjs
+
+      - name: Run glance pane engine tests
+        run: npx -y @anthropic-ai/claude-code@2.1.358 plugin test plugins/quests

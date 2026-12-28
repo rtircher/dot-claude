@@ -138,19 +138,23 @@ are full participants: they read, claim, file and update tickets like local ones
   session that wrote them.
 - Progress for a goal = done tickets / non-dropped tickets in that goal.
 
-### Glance pane (approved layout: "A with B's session grouping")
+### Glance pane (approved layout: "by main quest")
 
-A narrow pane in the desktop Code tab, top to bottom:
+A narrow pane, drawn for terminal and app surfaces:
 
-1. **Project** header with one progress bar per goal (`done/total`).
-2. **In progress, grouped by session**: one block per session showing its
-   side-quest chain (task › side quest › current), and the session state (active,
-   idle for N, waiting on you). The session currently being viewed is listed first.
-3. **Next up**: unclaimed, unblocked tickets in order, first few, "+N more".
-
-Assumed interactions the user accepted: click a session name to jump to it; click a
-ticket to open its detail (notes, links, history); click a goal to expand its
-remaining tickets.
+- **List:** one group per unfinished main quest (title, `done of total`, progress
+  bar), then **Other quests**. A group holds its quests in progress (title, session
+  label, state), then its ready quests, five until **Show N more**.
+- **Start:** each ready row has a **►** button that opens a new session on the
+  quest. The row then reads **Starting...**, **✓ Started**, "Start it from the card
+  in the chat", or why it failed, with the button kept to retry. No answer within
+  a minute counts as a failure; a later answer replaces it.
+- **Hover hints:** an in-progress row explains its state; a ready row says "Start a
+  session".
+- **Reorder main quests:** hides the quest rows and shows four move arrows under
+  each main quest until **Done reordering**.
+- **Detail** (press a title): status, main quest and id, owner, parent link,
+  **Start session**, notes, links and the same move arrows.
 
 A **full board view** (generated HTML page: all goals, the side-quest tree, done
 items, notes) is also produced from the same data for when the user wants to read

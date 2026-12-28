@@ -152,7 +152,7 @@ def summary(qlog, sessions, now, current_session, synced, next_limit=5) -> dict:
             if state == "active" and now - _parse(hb.last_seen) > IDLE_AFTER:
                 state = "idle"
         entries.append({"session": sid, "label": label, "where": where,
-                        "state": state, "chain": _chain(qlog, latest)})
+                        "state": state, "goal": latest.goal, "chain": _chain(qlog, latest)})
     entries.sort(key=lambda e: (e["session"] != current_session, e["label"], e["session"]))
 
     order = {g.id: g.order for g in qlog.goals.values()}

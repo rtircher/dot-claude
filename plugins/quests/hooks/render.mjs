@@ -1,9 +1,17 @@
-// Pure view model for the glance pane: quest log summary JSON in, sections out.
+// Pure view model for the glance pane: quest log summary JSON in, groups out.
 // No I/O and no platform API, so `node --test` can exercise it.
 
-export const NEXT_SHOWN = 5
+const READY_SHOWN = 5
+const OTHER = 'other'
 
 const BADGES = { waiting: 'waiting on you' }
+// What each badge means, shown when the pointer is over the row.
+const HINTS = {
+  active: 'a session is working on this',
+  waiting: 'the session needs your reply',
+  idle: 'no recent activity',
+  remote: 'a session on another machine has this',
+}
 // Badges that need the user's attention are drawn in the warning color.
 const WARN_STATES = new Set(['idle', 'waiting'])
 
@@ -12,14 +20,14 @@ const WARN_STATES = new Set(['idle', 'waiting'])
 const ACCENT = '#3b82f6'
 const TRACK = '#888888'
 
-export function barSvg(fraction, width = 300, height = 6) {
+// Square ends: the image is stretched to the pane's width, which turns rounded ones pointed.
+export function barSvg(fraction) {
   const f = Math.min(1, Math.max(0, fraction || 0))
-  const fill = Math.round(f * width)
-  const r = height / 2
+  const fill = Math.round(f * 300)
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">` +
-    `<rect width="${width}" height="${height}" rx="${r}" fill="${TRACK}" fill-opacity="0.25"/>` +
-    (fill > 0 ? `<rect width="${fill}" height="${height}" rx="${r}" fill="${ACCENT}"/>` : '') +
+    '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="4" viewBox="0 0 300 4" preserveAspectRatio="none">' +
+    `<rect width="300" height="4" fill="${TRACK}" fill-opacity="0.25"/>` +
+    (fill > 0 ? `<rect width="${fill}" height="4" fill="${ACCENT}"/>` : '') +
     '</svg>'
   )
 }
@@ -31,79 +39,62 @@ export function ruleSvg(width = 300) {
   )
 }
 
-// The repo as people say it: the last path segment of a URL-ish name.
-export function repoName(repo) {
-  return String(repo || '').replace(/\.git$/, '').split('/').filter(Boolean).pop() || ''
-}
-
-function heading(title) {
-  return title.toUpperCase()
-}
-
 export function textBar(fraction, width = 12) {
   const f = Math.min(1, Math.max(0, fraction || 0))
   const filled = Math.round(f * width)
   return '█'.repeat(filled) + '░'.repeat(width - filled)
 }
 
-export function renderGlance(summary, opts = {}) {
-  const current = opts.currentSession
-  const goals = summary.goals || []
-  const sessions = (summary.sessions || [])
-    .map((s, i) => ({ s, i }))
-    .sort((a, b) => (b.s.session === current) - (a.s.session === current) || a.i - b.i)
-    .map(({ s }) => ({
-      session: s.session,
-      label: s.label,
-      where: s.where,
-      badge: BADGES[s.state] || s.state,
-      warn: WARN_STATES.has(s.state),
-      isCurrent: s.session === current,
-      chain: (s.chain || []).map((c, i, all) => ({
-        id: c.id,
-        title: c.title,
-        text: i === 0 ? c.title : `› ${c.title}`,
-        current: i === all.length - 1,
-        muted: i < all.length - 1,
-      })),
-    }))
-  const all = summary.next || []
-  const more = (summary.next_more || 0) + Math.max(0, all.length - NEXT_SHOWN)
+// The quest a session is working on now.
+const currentQuest = (s) => s.chain[s.chain.length - 1]
 
-  const sections = [
-    {
-      kind: 'project',
-      title: `Project · ${summary.repo || ''}`,
-      heading: heading(`Project · ${repoName(summary.repo)}`),
-      bars: goals
-        .filter((g) => !(g.finished ?? (g.total > 0 && g.done === g.total)))
-        .map((g) => ({
-        id: g.id,
-        title: g.title,
-        done: g.done,
-        total: g.total,
-        fraction: g.total > 0 ? g.done / g.total : 0,
-        label: `${g.done}/${g.total}`,
-      })),
-    },
-  ]
-  if (sessions.length) {
-    sections.push({
-      kind: 'sessions',
-      title: `In progress · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`,
-      heading: heading(`In progress · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`),
-      sessions,
-    })
-  }
-  if (all.length) {
-    sections.push({
-      kind: 'next',
-      title: 'Next up',
-      heading: heading('Next up (unclaimed, unblocked)'),
-      items: all.slice(0, NEXT_SHOWN),
-      more: more > 0 ? `+${more} more` : null,
-    })
-  }
+// One group per unfinished main quest, then "Other quests" for work outside them.
+// opts.toggled (id -> open) holds the user's choices, opts.showAll the groups
+// listing every ready quest.
+function groupsOf(summary, { toggled = new Map(), showAll = new Set() }) {
+  const goals = (summary.goals || []).filter((g) => !(g.finished ?? (g.total > 0 && g.done === g.total)))
+  const shown = new Set(goals.map((g) => g.id))
+  const groupOf = (goal) => (shown.has(goal) ? goal : OTHER)
+  let readySeen = false
+
+  return [...goals, { id: OTHER, title: 'Other quests' }].flatMap((g) => {
+    const other = g.id === OTHER
+    const running = (summary.sessions || [])
+      .filter((s) => groupOf(s.goal) === g.id)
+      .map((s) => {
+        const quest = currentQuest(s)
+        return {
+          session: s.session,
+          id: quest.id,
+          title: quest.title,
+          label: s.label,
+          badge: BADGES[s.state] || s.state,
+          hint: HINTS[s.state] || s.state,
+          warn: WARN_STATES.has(s.state),
+        }
+      })
+    const ready = (summary.next || []).filter((t) => groupOf(t.goal) === g.id)
+    if (other && !running.length && !ready.length) return []
+    const byDefault = running.length > 0 || (ready.length > 0 && !readySeen)
+    if (ready.length) readySeen = true
+    const open = toggled.get(g.id) ?? byDefault
+    const progress = other ? null : `${g.done} of ${g.total}`
+    const listed = showAll.has(g.id) ? ready : ready.slice(0, READY_SHOWN)
+    return {
+      id: g.id,
+      title: g.title,
+      other,
+      open,
+      fraction: g.total > 0 ? g.done / g.total : 0,
+      right: [!open && ready.length ? `${ready.length} ready` : null, progress].filter(Boolean).join(' · '),
+      running,
+      ready: listed,
+      hidden: ready.length - listed.length,
+    }
+  })
+}
+
+export function renderGlance(summary, opts = {}) {
   const notice =
     summary.fetched === false ? 'The quest log is not fetched yet (remote unreachable). Try again when online.' : null
   const formatError = summary.format_error || null
@@ -112,34 +103,39 @@ export function renderGlance(summary, opts = {}) {
     unsynced: summary.synced === false && !formatError,
     formatError,
     notice,
-    sections: notice ? [] : sections,
+    groups: notice ? [] : groupsOf(summary, opts),
+    more: !notice && summary.next_more > 0 ? `+${summary.next_more} more ready quests in the full log` : null,
   }
 }
 
-export function ticketDetail(t) {
-  const lines = [
-    `${t.id}  ${t.title}`,
-    `status: ${t.status}`,
-    `main quest: ${t.goal || '-'}`,
-    `parent: ${t.parent || '-'}`,
-    'owner: ' + (t.owner ? `${t.owner.label} (${t.owner.where})` : '-'),
-  ]
-  if (t.links && t.links.length) lines.push('links: ' + t.links.join(', '))
-  for (const e of t.log || []) lines.push(`  ${e.at} ${e.text}`)
-  return lines
-}
+const STATUS = { todo: 'To do', in_progress: 'In progress', blocked: 'Blocked', done: 'Done', dropped: 'Dropped' }
 
-export function goalTickets(summary, goalId) {
-  return (summary.next || []).filter((t) => t.goal === goalId)
+export function ticketDetail(t, summary) {
+  const goal = (summary?.goals || []).find((g) => g.id === t.goal)
+  return {
+    id: t.id,
+    title: t.title,
+    ready: Boolean(t.ready),
+    meta: [t.ready ? 'Ready' : STATUS[t.status] || t.status, goal?.title || t.goal, t.id].filter(Boolean).join(' · '),
+    owner: t.owner ? `Owner: ${t.owner.label} (${t.owner.where})` : null,
+    parent: t.parent || null,
+    notes: (t.log || []).map((e) => ({ text: e.text, date: String(e.at).slice(0, 10) })),
+    links: t.links || [],
+  }
 }
 
 // Reorder buttons, in the order they are drawn.
 export const MOVES = [
-  { dir: 'top', label: 'Top' },
-  { dir: 'up', label: 'Up' },
-  { dir: 'down', label: 'Down' },
-  { dir: 'bottom', label: 'Bottom' },
+  { dir: 'top', glyph: '⤒' },
+  { dir: 'up', glyph: '↑' },
+  { dir: 'down', glyph: '↓' },
+  { dir: 'bottom', glyph: '⤓' },
 ]
+
+export function moveLabel(dir, name) {
+  const where = dir === 'top' || dir === 'bottom' ? `to ${dir}` : dir
+  return ['Move', name, where].filter(Boolean).join(' ')
+}
 
 // CLI args for moving a quest (kind 'quest') or a main quest (kind 'main').
 export function moveArgs(kind, id, dir) {
@@ -169,12 +165,65 @@ export function startArgs(t) {
   }
 }
 
+const parseJson = (text) => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+const SESSION_ID_IN_TEXT = /session_id"?\s*[:=]\s*(?:"[^"]+"|(?!null\b|none\b|undefined\b)\w+)/i
+
+function namesSession(text) {
+  const data = parseJson(text)
+  if (data) return typeof data.session_id === 'string' && data.session_id !== ''
+  return SESSION_ID_IN_TEXT.test(text)
+}
+
 // The app starts the session at once (session_id) or leaves a card for the user to start.
 export function startNote(id, result) {
-  const text = (result.content || []).map((c) => c.text || '').join('\n').trim()
-  if (result.isError) return `Could not start a session: ${text.split('\n')[0] || 'unknown error'}`
-  if (/session_id"?\s*[:=]\s*"?\w/.test(text)) return `Session started for ${id}. Look for it in your session list.`
-  return `Session for ${id} is ready: start it from the card in the chat.`
+  const blocks = (result.content || []).map((c) => c.text || '')
+  if (result.isError) {
+    const why = blocks.join('\n').trim().split('\n')[0]
+    return { state: 'failed', text: `Could not start a session: ${why || 'unknown error'}` }
+  }
+  if (blocks.some(namesSession) || namesSession(JSON.stringify(result.structuredContent ?? null))) {
+    return { state: 'started', text: `Session started for ${id}. Look for it in your session list.` }
+  }
+  return { state: 'card', text: 'Start it from the card in the chat' }
+}
+
+export function startFailure(id, err) {
+  const why = String(err?.message || err).split('\n')[0]
+  return {
+    state: 'failed',
+    text: `Could not start a session from here (${why}). Open one and say: work on quest ${id}`,
+  }
+}
+
+// A ready list cut off by the limit proves nothing by absence, so then only a
+// claimed quest is known not to be ready.
+export function mayBeReady(summary, id) {
+  if ((summary.next || []).some((t) => t.id === id)) return true
+  return Boolean(summary.next_more) && !(summary.sessions || []).some((s) => currentQuest(s).id === id)
+}
+
+// Drop the start feedback of quests that are no longer ready.
+export function pruneStarts(starts, summary) {
+  for (const [id, s] of starts) {
+    if (s.state !== 'starting' && !mayBeReady(summary, id)) starts.delete(id)
+  }
+}
+
+// A new session takes a moment to claim its quest, which reads as ready until then.
+const STARTED_KEPT_MS = 120_000
+
+export function forgetSettledStarts(starts, now) {
+  for (const [id, s] of starts) {
+    if (s.state === 'starting' || (s.state === 'started' && now - s.at < STARTED_KEPT_MS)) continue
+    starts.delete(id)
+  }
 }
 
 export function fileLink(path) {
