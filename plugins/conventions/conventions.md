@@ -114,18 +114,19 @@ subagents.
 - **Multi-task plans get a final cross-implementation review:** one symmetry pass
   over the full branch diff after per-task work, to catch type asymmetry between
   paired classes, parallel-structure drift, and cross-package coupling.
-- **Repo files: change them with Write/Edit only, never a script.** That rules out
+- **Files: create and change them with Write/Edit only, never a script**, scratch
+  files under `/tmp` or the scratchpad included. That rules out
   `cat > file << EOF`, `sed -i`, `perl -pi`, and Python (`python -c`, a heredoc
   piped to `python -`, a `s.replace(...)` / `assert s.count(a) == 1` helper) that
-  rewrites a tracked file, however many replacements it batches. This overrides any
+  rewrites a file, however many replacements it batches. This overrides any
   harness default that allows shell edits "when simpler". Why: Write/Edit show the
   change as a reviewable diff and refuse a stale or ambiguous anchor; a script buries
   the change in a Bash command, sets off a permission prompt in auto mode, and an
   unquoted heredoc delimiter silently expands `$` and backticks. Many edits mean many
   Edit calls; after a tool rewrites a file (a formatter, `ruff --fix`), Read it again
-  rather than scripting around the stale state. Exempt: scratch files under `/tmp`
-  or the scratchpad, and generated output a repo's own command writes (a formatter,
-  a codegen or build step).
+  rather than scripting around the stale state. Exempt: output a command itself
+  produces (a formatter, a codegen or build step, a log redirect), a multi-line
+  `git commit` message, and the findings file of an agent that has no Write tool.
 - **Evidence before theories when diagnosing.** For environment / hardware / network
   issues, gather concrete evidence first (logs, exit codes, env diffs), then rank
   hypotheses by likelihood with the single cheapest disproving test for each.
