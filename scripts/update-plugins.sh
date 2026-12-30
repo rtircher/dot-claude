@@ -2,8 +2,9 @@
 #
 # update-plugins: the owner's local release step for the dot-claude marketplace.
 #
-# 1. The marketplace is a `directory` source pointing at the main checkout, and
-#    `marketplace update` never pulls. So pull first, or the update is a no-op.
+# 1. When the marketplace is a `directory` source, `marketplace update` never
+#    pulls that checkout. So pull first, or the update is a no-op. A `github`
+#    source needs no pull: `marketplace update` fetches it.
 # 2. Repos that commit `enabledPlugins` for @dot-claude get a project-scope
 #    entry in installed_plugins.json, pinned to the version current when it was
 #    created. `plugin update --scope user` never touches those, so prune them;
@@ -19,21 +20,27 @@ installed_file="$plugins_dir/installed_plugins.json"
 
 refuse() { echo "update-plugins: $*" >&2; exit 1; }
 
-# Step 1: fast-forward the checkout, refusing anything that isn't a clean main.
+# Fast-forward the checkout, refusing anything that isn't a clean main.
+pull_checkout() {
+  local checkout="$1" branch
+  git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 ||
+    refuse "$checkout does not exist or is not a git repository"
+  [ -z "$(git -C "$checkout" status --porcelain --untracked-files=no)" ] ||
+    refuse "$checkout has uncommitted changes"
+  branch="$(git -C "$checkout" rev-parse --abbrev-ref HEAD)"
+  [ "$branch" = "main" ] || refuse "$checkout is on '$branch', not main"
+
+  echo "update-plugins: fast-forwarding $checkout"
+  git -C "$checkout" pull --ff-only
+}
+
+# Step 1: pull a directory source.
 source_type="$(jq -r '.["dot-claude"].source.source // empty' "$plugins_dir/known_marketplaces.json" 2>/dev/null || true)"
-[ "$source_type" = "directory" ] ||
-  refuse "dot-claude is not a local directory source; use the manual commands in README.md"
-
-checkout="$(jq -r '.["dot-claude"].source.path' "$plugins_dir/known_marketplaces.json")"
-git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 ||
-  refuse "$checkout does not exist or is not a git repository"
-[ -z "$(git -C "$checkout" status --porcelain --untracked-files=no)" ] ||
-  refuse "$checkout has uncommitted changes"
-branch="$(git -C "$checkout" rev-parse --abbrev-ref HEAD)"
-[ "$branch" = "main" ] || refuse "$checkout is on '$branch', not main"
-
-echo "update-plugins: fast-forwarding $checkout"
-git -C "$checkout" pull --ff-only
+case "$source_type" in
+  directory) pull_checkout "$(jq -r '.["dot-claude"].source.path' "$plugins_dir/known_marketplaces.json")" ;;
+  github) echo "update-plugins: installing from GitHub; unpushed commits are not included" ;;
+  *) refuse "dot-claude is not a directory or github source; use the manual commands in README.md" ;;
+esac
 
 # Step 2: re-read the marketplace index.
 echo "update-plugins: updating marketplace index"

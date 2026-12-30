@@ -120,7 +120,7 @@ claude plugin validate ./plugins/dev          # plugin.json + skill frontmatter
 An *installed* plugin is pinned to a marketplace commit (see `claude plugin list`),
 so new commits are **not** picked up automatically — not even from a local
 `directory` source. On the owner's Mac, run `scripts/update-plugins.sh`: it
-fast-forwards the marketplace checkout, refreshes the marketplace index, bumps
+fast-forwards the marketplace checkout (`directory` source only), refreshes the marketplace index, bumps
 each installed `@dot-claude` plugin at user scope, and prunes stale
 project-scope entries. Repos that commit `enabledPlugins` for `@dot-claude` get
 a project-scope entry pinned to the version current when it was created, and

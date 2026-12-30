@@ -122,12 +122,39 @@ rm -rf "$checkout"
 run missing
 assert_refused "not a git repository" "missing checkout"
 
-echo "case: non-directory marketplace source"
+echo "case: checkout diverged from origin"
+setup diverged
+git -C "$checkout" commit -q --allow-empty -m "local only"
+run diverged
+assert_eq "$([ "$rc" -ne 0 ] && echo yes || echo no)" "yes" "exits non-zero"
+assert_eq "$(cat "$log")" "" "claude never called"
+assert_eq "$(scopes_of conventions@dot-claude)" "user,project,project" "nothing pruned"
+
+echo "case: github marketplace source"
 setup github
-jq -n '{"dot-claude": {"source": {"source": "github", "repo": "rtircher/dot-claude"}}}' \
+jq -n --arg p "$checkout" \
+  '{"dot-claude": {"source": {"source": "github", "repo": "rtircher/dot-claude"}, "installLocation": $p}}' \
   >"$home/.claude/plugins/known_marketplaces.json"
+before_sha="$(git -C "$checkout" rev-parse HEAD)"
 run github
-assert_refused "README" "non-directory source"
+assert_eq "$rc" "0" "exits 0"
+assert_eq "$(git -C "$checkout" rev-parse HEAD)" "$before_sha" "no checkout pulled"
+assert_contains "$(head -1 "$log")" "plugin marketplace update dot-claude" "marketplace update runs first"
+assert_contains "$(cat "$log")" "plugin update dev@dot-claude --scope user -y" "dev bumped"
+assert_eq "$(scopes_of dev@dot-claude)" "user" "dev project entries pruned"
+
+echo "case: unsupported marketplace source"
+setup unsupported
+jq -n '{"dot-claude": {"source": {"source": "url", "url": "https://example.com/marketplace.json"}}}' \
+  >"$home/.claude/plugins/known_marketplaces.json"
+run unsupported
+assert_refused "README" "unsupported source"
+
+echo "case: marketplace not registered"
+setup unregistered
+echo '{}' >"$home/.claude/plugins/known_marketplaces.json"
+run unregistered
+assert_refused "README" "unregistered marketplace"
 
 echo "case: claude plugin update fails"
 setup failing "plugin update"
