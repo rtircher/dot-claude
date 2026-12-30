@@ -25,6 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          # The Codex reviewer tests diff HEAD~1...HEAD of this checkout.
+          fetch-depth: 2
 
       - name: Run review tests
         run: node --test plugins/dev/workflows/*.test.mjs plugins/dev/skills/*/scripts/*.test.mjs
