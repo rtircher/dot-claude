@@ -250,6 +250,7 @@ class MigrateTest(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(errors, [])
+        migrate.migrate_state()  # a move that found the lock busy for 2 s left its ops for the next one
         sync.sync(ref)
         from quests import store
         have = set(store.load_quests(sync.checkout_dir(ref)).tickets)

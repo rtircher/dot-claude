@@ -204,3 +204,7 @@ Privacy: a filed title is the prompt's first non-empty line that is not a slash 
 
 - The pane cannot jump to another session.
 - Stop hook firing, `CLAUDE_ENV_FILE` export visibility, and `additionalContext` delivery were verified from documentation only, not against a live platform. See `docs/platform-notes.md`.
+
+## Development
+
+Run the Python tests with `python3 plugins/quests/tests/run.py` from the repo root (`-j N` sets how many processes run at once).

@@ -31,7 +31,7 @@ jobs:
           git config --global user.email "quests-ci@example.invalid"
 
       - name: Run quests tests
-        run: python3 -m unittest discover -s plugins/quests/tests -t plugins/quests
+        run: python3 plugins/quests/tests/run.py
 
       - name: Run glance pane tests
         run: node --test plugins/quests/hooks/render.test.mjs plugins/quests/hooks/commands.test.mjs
