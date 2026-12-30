@@ -45,6 +45,11 @@ def slug(key: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", key.lower())
 
 
+def session_stem(session: str) -> str:
+    """The session id as a file name for per-session state."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", session)
+
+
 def _git(cwd: Path, *args: str, timeout: float | None = None) -> str | None:
     try:
         p = run_git(list(args), cwd, timeout)

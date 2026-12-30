@@ -52,6 +52,8 @@ A hook may list commits that reached the default branch, with the open quests, a
 
 After you push or merge to the default branch yourself, do not wait to be asked: update the quest, run `git fetch origin` if the merge happened on the remote, then `quest landed <sha>`. It covers every commit up to that one, so look at any others that landed with it.
 
+A hook may also remind you that you committed, merged or pushed and updated no quest since. Update the quest the work belongs to, take or add one if it has none, or say in one line that none applies.
+
 ## Priorities
 
 When the user ranks work ("make X the top priority", "do X before Y", "push X down", "X is more important than the camera work"), reorder it and confirm in one line with the CLI's answer.

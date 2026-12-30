@@ -297,6 +297,20 @@ has compared them.
 - **Only session start uses the network.** The end of a turn compares local refs, so it
   stays fast and works offline. A commit landed elsewhere is seen at the next fetch.
 
+### Reminder before stopping
+
+A session that committed, merged or pushed and updated no quest since is reminded once
+before it stops.
+
+- **It is asked once per batch of work, and the ask is recorded before it is shown.** A
+  reminder that repeats, or loops after a crash, costs more than one that is missed.
+- **A commit alone is not news while the session holds a quest**: the quest already says
+  the work is in progress. A merge or a push changes what comes next.
+- **Filing a quest does not count as an update.** It records what to do later, not what
+  was just done.
+- **It waits for running subagents.** Their work is the session's work, and it is not over.
+- **It shares one message with the landed commits**, because each message costs a turn.
+
 ### To check
 
 Work can be finished from Claude's side and still wait for the user to confirm it.

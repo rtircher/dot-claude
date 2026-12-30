@@ -22,6 +22,25 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git *)",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/lib/quests_hooks.py post-tool git",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh pr merge *)",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/lib/quests_hooks.py post-tool gh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

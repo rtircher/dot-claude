@@ -133,3 +133,11 @@ From the hooks reference, not observed:
 - **Stop `background_tasks`.** Each entry has a `type` (`shell`, `subagent`, `monitor`,
   `workflow`, `teammate`, ...) and a `status`. Only `running` appears in its example, so
   the hooks treat every status but a known finished one as still going.
+- **PostToolUse `if`.** A handler's `if` holds one permission rule, such as
+  `Bash(git *)`, and is checked against each subcommand with leading assignments
+  stripped. Two rules need two handlers. It is best effort: a command that cannot be
+  split runs the hook anyway, so the hook reads the command itself.
+- **Identical handlers are deduplicated**, by an unnamed key. The two PostToolUse
+  commands end in a different word, which the hook ignores, so neither is dropped.
+- **PostToolUse `cwd`.** It follows Claude's `cd`, so after `cd sub && git push` it can
+  already be `sub`. Subagent calls go back to the start folder. The hook handles both.

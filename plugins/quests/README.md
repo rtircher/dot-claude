@@ -56,6 +56,7 @@ The on-disk format inside the branch is unchanged (including the `goal` frontmat
 Per-machine state (session heartbeats, checkouts, hook error log) is kept under `${QUESTS_STATE_DIR:-$HOME/.claude/state/quests}`. Nothing is written inside the plugin directory or the code repo's working tree.
 
 - `landed/<slug>.json`: which session was last asked to compare the landed commits, and the last tip with nothing left to compare. Deleting it only means a session can be asked again.
+- `activity/<session>.jsonl`: the git work a session did, its quest updates and the reminders it got, without command text. Removed a week after the last entry.
 
 ## CLI reference
 
@@ -121,6 +122,17 @@ The log's `board.json` holds a marker, `"landed": {"commit", "at"}`: every commi
 - The end of turn check waits while a subagent, workflow or teammate is still running.
 
 `quest landed` runs from a checkout of the repo (with `--repo` too) and takes any name git understands. The commit must be on the remote default branch as last fetched, else it exits 1. A marker that is already at or past the commit stays put (`moved: false` in `--json`), and so does a newer marker this clone has not fetched yet.
+
+### Reminder before stopping
+
+When a session committed, merged or pushed and updated no quest in that repo's log since, it is reminded once at the end of the turn to update the quest, or to say that none applies. More work after the reminder can bring another one.
+
+- Counted: `git commit`, `git cherry-pick`, `git merge`, `git push` and `gh pr merge` run through the Bash tool, by the session or its subagents. Not counted: failed calls, dry runs, aborts, branch deletions, merging the default branch into another one, and `git merge` without a branch name (`--continue` included).
+- A commit alone does not count while the session holds an in-progress quest in that log. A merge or a push always does.
+- An update is a successful `take`, `drop`, `done`, `status`, `note`, `link`, `check`, `ask`, `answer` or `landed`. Filing or reordering quests is not: it says nothing about the work done. Neither is `done --confirm`, which is your answer from the pane.
+- It waits for running subagents, workflows and teammates like the landed check does, and the two share one message when both are due.
+
+The git commands are read from the command text, so one hidden in a script or an alias is missed.
 
 ## Asks and the inbox
 

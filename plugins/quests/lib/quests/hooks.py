@@ -15,7 +15,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import asks, cues, encumbrance, landed, locate,migrate, settings, store, sync, views
+from quests import activity, asks, cues, encumbrance, landed, locate, migrate, settings, store, sync, views
 
 NO_QUESTS = 'Quests: none for this repo (say "set up quests" to create it).'
 CLAIM_LINE = "Take a quest before starting work; file side quests with `quest side`."
@@ -38,6 +38,7 @@ HOOK_PUSH_FLOOR = 3.0
 HOOK_GIT_TIMEOUT = 0.5
 MAX_LINES = 25
 DO_NOT_REPEAT = "Do not repeat your previous answer to the user."
+_VERBS = (("commit", "committed"), ("merge", "merged"), ("push", "pushed"))
 # Tasks that keep a session's work going after its turn ends, until they reach one of these statuses. The hooks
 # reference does not list the statuses, so an unknown one counts as still going.
 _WORKERS = ("subagent", "workflow", "teammate")
@@ -77,7 +78,7 @@ def where() -> str:
 
 
 def _heartbeat_path(session: str) -> Path:
-    return locate.state_dir() / "sessions" / f"{re.sub(r'[^A-Za-z0-9._-]', '_', session)}.json"
+    return locate.state_dir() / "sessions" / f"{locate.session_stem(session)}.json"
 
 
 def read_heartbeat(session: str) -> dict:
@@ -202,6 +203,10 @@ def session_start(data: dict) -> list[str]:
             encumbrance.touch_alive()
     except Exception:  # noqa: BLE001 hooks fail open on any error
         _log_error("session-start alive marker")
+    try:
+        activity.prune()
+    except Exception:  # noqa: BLE001 hooks fail open on any error
+        _log_error("session-start activity prune")
     wrote_env = False
     if session:
         try:
@@ -301,12 +306,84 @@ def stop(data: dict) -> None:
     ref, t = owned[0]
     sync.spool_append(ref, asks.ask_ops(t, asker=t.id, consent="unknown", question=questions[-1].strip(),
                                         at=store.now_iso(), session=session))
+    activity.record(session, "wrote", ref.key)
+
+
+def post_tool(data: dict) -> None:
+    """Record the git work of a Bash call that succeeded, in a repo that has a quest log."""
+    session = data.get("session_id") or ""
+    tool_input = data.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not session or not isinstance(command, str) or isinstance(data.get("tool_response"), str):
+        return
+    cwd = Path(data.get("cwd") or os.getcwd())
+    deadline = landed.budget()
+    done: list[tuple[str, str]] = []
+    for work in activity.git_work(command, cwd):
+        # cwd can already be where the command's own `cd` led, and then a relative one leads nowhere.
+        where = work.dir if locate.repo_key(work.dir, landed.left(deadline)) else cwd
+        ref = locate.cached_ref(where, landed.left(deadline))
+        if ref is None:
+            continue
+        if work.kind == activity.UPDATE:
+            # The command has already recorded its own "wrote"; the work before it must not land behind that.
+            done = [d for d in done if d[0] != ref.key]
+        elif not _updates_from_default(work, where, deadline):
+            done.append((ref.key, work.kind))
+    for key, kind in done:
+        activity.record(session, "work", key, kind)
+
+
+def _updates_from_default(work: activity.Work, repo: Path, deadline: float) -> bool:
+    """Whether this merge only brings a branch up to date with the default branch."""
+    if not work.merged:
+        return False
+    tip = landed.default_tip(repo, deadline)
+    names = {"main", "master", *([tip.branch] if tip else [])}
+    return all(m in names or (m.startswith("origin/") and m[len("origin/"):] in names) for m in work.merged)
 
 
 def _work_goes_on(data: dict) -> bool:
     tasks = data.get("background_tasks")
     return isinstance(tasks, list) and any(
         isinstance(t, dict) and t.get("type") in _WORKERS and t.get("status") not in _FINISHED for t in tasks)
+
+
+def _quest_in_hand(key: str, session: str, deadline: float) -> bool:
+    """Whether the session holds an in-progress quest in that log; True when the log cannot tell."""
+    ref = next((r for r in locate.configured_refs() if r.key == key), None)
+    try:
+        qlog = sync.read_local(ref, landed.left(deadline)) if ref is not None else None
+    except Exception:  # noqa: BLE001 one unreadable log must not hide the work in another
+        _log_error(f"stop reminder: reading {key}")
+        return True
+    return qlog is None or bool(views.held_by(qlog, session))
+
+
+def _reminder_lines(session: str, here: str | None) -> list[str]:
+    """The reminder, recorded as asked; [] when no work is waiting for a quest update.
+
+    Commits alone are work in progress while the session holds a quest; a merge or a push is news either way.
+    """
+    kinds: set[str] = set()
+    keys = []
+    deadline = landed.budget()
+    for key, done in activity.due(session).items():
+        if done == {"commit"} and _quest_in_hand(key, session, deadline):
+            continue
+        kinds |= done
+        keys.append(key)
+    if not keys:
+        return []
+    did = [verb for kind, verb in _VERBS if kind in kinds]
+    verbs = " and ".join(filter(None, (", ".join(did[:-1]), did[-1])))
+    text = (f"This session {verbs} in {', '.join(map(locate.alias, keys))} and has not updated a quest there since. "
+            "Update the quest the work belongs to (or take or add one), or say in one line that none applies.")
+    if any(k != here for k in keys):
+        text += " For a repo other than the current one, add `--repo <name>`."
+    for key in keys:
+        activity.record(session, "asked", key)
+    return [text]
 
 
 def stop_check(data: dict) -> dict | None:
@@ -321,7 +398,15 @@ def stop_check(data: dict) -> dict | None:
         return None
     cwd = Path(data.get("cwd") or os.getcwd())
     ref = locate.cached_ref(cwd, HOOK_GIT_TIMEOUT)
-    lines = _landed_lines(ref, session, cwd) if ref is not None else []
+    lines: list[str] = []
+    try:
+        lines += _reminder_lines(session, ref.key if ref else None)
+    except Exception:  # noqa: BLE001 the landed commits are still worth showing
+        _log_error("stop reminder")
+    try:
+        lines += _landed_lines(ref, session, cwd) if ref is not None else []
+    except Exception:  # noqa: BLE001 the reminder is still worth showing
+        _log_error("stop landed")
     if not lines:
         return None
     lines += [DO_NOT_REPEAT, _cli_line(session)]
@@ -354,6 +439,8 @@ def main(argv: list[str]) -> int:
             out = prompt(data)
             if out is not None:
                 print(json.dumps(out))
+        elif event == "post-tool":
+            post_tool(data)
         elif event in ("stop", "end"):
             write_heartbeat(data.get("session_id") or "", cwd,
                             "waiting" if event == "stop" else "ended")

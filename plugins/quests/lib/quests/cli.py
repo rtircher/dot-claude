@@ -11,8 +11,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import (asks, checks, encumbrance, inbox, landed, locate, migrate, ops, render_html, setup, store, sync,
-                    views)
+from quests import (activity, asks, checks, encumbrance, inbox, landed, locate, migrate, ops, render_html, setup,
+                    store, sync, views)
 from quests.locate import QuestsRef
 
 NO_QUESTS = "No quest log for this repo. Run: quest init --mode same|external [--url URL]"
@@ -865,6 +865,17 @@ _COMMANDS = {
 }
 
 
+def _on_log(ctx: _Ctx) -> int:
+    code = _COMMANDS[ctx.args.cmd](ctx)
+    by_user = getattr(ctx.args, "confirming", False)  # `done --confirm` says nothing about the session's own work
+    if code == 0 and ctx.session and ctx.args.cmd in activity.UPDATE_COMMANDS and not by_user:
+        try:
+            activity.record(ctx.session, "wrote", ctx.ref.key)
+        except Exception:  # noqa: BLE001 the update landed; losing this only risks one needless reminder
+            pass
+    return code
+
+
 def _run(argv: list[str], cwd: Path) -> int:
     args = _parser().parse_args(argv)
     ctx = _Ctx(args, cwd)
@@ -887,7 +898,7 @@ def _run(argv: list[str], cwd: Path) -> int:
             ctx.ref = locate.resolve_key(args.repo)
         except locate.UnknownKey as e:
             return _unknown_key(e)
-        return _COMMANDS[args.cmd](ctx)
+        return _on_log(ctx)
     if args.cmd == "sync":
         key = locate.repo_key(cwd)
         if key is not None:
@@ -896,7 +907,7 @@ def _run(argv: list[str], cwd: Path) -> int:
     if ctx.ref is None:
         print(NO_QUESTS)
         return 2
-    return _COMMANDS[args.cmd](ctx)
+    return _on_log(ctx)
 
 
 def main(argv: list[str], cwd: Path | None = None) -> int:
