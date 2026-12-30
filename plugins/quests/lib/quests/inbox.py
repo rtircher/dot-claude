@@ -1,9 +1,9 @@
-"""What needs the user across every quest log: open asks, blocked quests, stale claims. Pure."""
+"""What needs the user across every quest log: open asks, quests to check, blocked quests, stale claims. Pure."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from quests import asks, locate, views
+from quests import asks, checks, locate, views
 from quests.locate import QuestsRef
 from quests.store import FORMAT, QuestLog, log_format
 
@@ -27,7 +27,7 @@ def collect(logs: list[tuple[QuestsRef, QuestLog | None, datetime | None]],
             sessions: dict[str, views.SessionState], now: datetime,
             broken: frozenset[str] = frozenset()) -> dict:
     """broken holds the keys of logs that exist but failed to load."""
-    box: dict = {"logs": [], "asks": [], "skipped": [], "blocked": [], "stale": []}
+    box: dict = {"logs": [], "asks": [], "skipped": [], "check": [], "blocked": [], "stale": []}
     for ref, qlog, synced_at in logs:
         al = locate.alias(ref.key)
         too_new = log_format(qlog.meta) if qlog is not None and log_format(qlog.meta) > FORMAT else None
@@ -39,7 +39,7 @@ def collect(logs: list[tuple[QuestsRef, QuestLog | None, datetime | None]],
             "too_new": too_new is not None, "broken": ref.key in broken})
         if too_new is not None or qlog is None:
             continue
-        listed: set[str] = set()  # a quest shows once, as an ask, else blocked, else stale
+        listed: set[str] = set()  # a quest shows once, as an ask, else to check, else blocked, else stale
         for t in qlog.tickets.values():
             if t.status in ("done", "dropped"):
                 continue
@@ -55,23 +55,28 @@ def collect(logs: list[tuple[QuestsRef, QuestLog | None, datetime | None]],
             for sk in asks.skipped_answers(t):
                 box["skipped"].append({"repo": ref.key, "alias": al, "id": t.id, "title": t.title,
                                        "ask": sk.ask, "by": sk.by, "answer": sk.answer})
-            if not open_now and t.status == "blocked":
+            if check := checks.open_check(t):
+                box["check"].append({"repo": ref.key, "alias": al, "id": t.id, "title": t.title,
+                                     "confirm": check.confirm, "at": check.at})
+            elif not open_now and t.status == "blocked":
                 box["blocked"].append({"repo": ref.key, "alias": al, "id": t.id, "title": t.title})
         for x in views.summary(qlog, sessions, now, "", True)["stale"]:
             if x["id"] not in listed:
                 box["stale"].append({"repo": ref.key, "alias": al, **x})
     box["asks"].sort(key=lambda a: (asks.kind(a["consent"]) == "info", a["asked_at"], a["repo"], a["id"]))
+    box["check"].sort(key=lambda c: (c["at"], c["repo"], c["id"]))
     return box
 
 
 def render_text(box: dict, now: datetime) -> str:
-    a, b, s = box["asks"], box["blocked"], box["stale"]
-    lines = [f"Needs you: {len(a)} asks, {len(b)} blocked, {len(s)} stale"]
+    a, c, b, s = box["asks"], box["check"], box["blocked"], box["stale"]
+    lines = [f"Needs you: {len(a)} asks, {len(c)} to check, {len(b)} blocked, {len(s)} stale"]
     for x in a:
         lines.append(f"ask [{asks.kind(x['consent'])}] {x['alias']} {x['id']} {x['title']}: {x['question']} "
                      f"(from {x['asker']}, {_age(x['asked_at'], now)}, at {x['ask_at']})")
     lines += [f"skipped {x['alias']} {x['id']} {x['title']}: {x['answer']} (by {x['by']}, for {x['ask']}, "
               f"which had closed; ask again if it still matters)" for x in box["skipped"]]
+    lines += [f"check {x['alias']} {x['id']} {x['title']}: {x['confirm']} ({_age(x['at'], now)})" for x in c]
     lines += [f"blocked {x['alias']} {x['id']} {x['title']}" for x in b]
     lines += [f"stale {x['alias']} {x['id']} {x['title']} (owner: {x['owner_label']})" for x in s]
     for lg in box["logs"]:

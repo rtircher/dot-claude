@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from quests import asks, store, views
+from quests import asks, checks, store, views
 from quests.store import Goal, LogEntry, Owner, Ticket
 
 
@@ -28,6 +28,7 @@ _REQUIRED = {
     "release": ("id",),
     "set_status": ("id", "status"),
     "note": ("id", "text"),
+    "check": ("id", "text"),
     "ask": ("id", "text"),
     "answer": ("id", "ask", "by", "text"),
     "add_link": ("id", "link"),
@@ -52,7 +53,7 @@ def _owner(d: dict) -> Owner:
 class Rejected(str):
     """A warning that says the op itself was refused, with the op for the caller to match.
 
-    `ask` marks a refusal made because of an open or unseen ask."""
+    `ask` marks an AskRefusal: the op leaves the journal."""
 
     def __new__(cls, text: str, op: dict, ask: bool = False):
         self = super().__new__(cls, text)
@@ -62,12 +63,13 @@ class Rejected(str):
 
 
 class AskRefusal(str):
-    """A handler's refusal of an op because of the asks on the quest."""
+    """A handler's refusal of an op that must never apply later: asks on the quest, a check on a closed one, or
+    the confirmation of a check that is gone."""
 
 
 def apply_op(root: Path, op: dict) -> list[str]:
     res = _apply(Path(root), op)
-    if str(op.get("op", "")).startswith("move_") or op.get("op") == "set_status":
+    if str(op.get("op", "")).startswith("move_") or op.get("op") in ("set_status", "check"):
         res = [Rejected(w, op, isinstance(w, AskRefusal)) for w in res]  # these ops have no warnings but refusals
     return res
 
@@ -136,7 +138,10 @@ def _with_ticket(fn):
 def _claim(t, op, seq):
     if t.status in ("done", "dropped"):
         return [f"claim on {t.id} ignored: ticket is {t.status}"]
-    new = _owner(op["owner"])
+    behind = _superseded_by_check(t, op)
+    if behind is not None:
+        return behind
+    new =_owner(op["owner"])
     cur = t.owner
     if cur is not None and cur.session != new.session:
         if op.get("takeover_from") == cur.session:
@@ -152,8 +157,33 @@ def _claim(t, op, seq):
     t.owner = new
     if t.status == "todo" or (t.status == "blocked" and not asks.open_asks(t)):
         t.status = "in_progress"  # a quest with an open ask stays blocked until it is answered
+    _close_check(t, op, t.status)
     t.updated = op["at"]
     return []
+
+
+def _superseded_by_check(t: Ticket, op: dict) -> list[str] | None:
+    """The warnings for an op made before the quest's check, which must not apply; None when it may.
+
+    A replay of an op that already landed must not undo that check, which would not be re-applied: its
+    note is already in the log. Such a replay is silent when the op left a note of its own, and otherwise
+    looks the same as an op that never landed.
+    """
+    check = checks.pending(t)
+    if check is None or check.at <= op["at"]:
+        return None
+    session = store.clean_session(op["session"])
+    if any((e.at, e.session) == (op["at"], session) and e.text.startswith(asks.CHECK_CLOSED_TAG) for e in t.log):
+        return []
+    what = "claim" if op["op"] == "claim" else "status change"
+    return [Rejected(f"{what} on {t.id} ignored: it has been to check since {check.at}, "
+                     f"after this change was made: {check.confirm}", op)]
+
+
+def _close_check(t: Ticket, op: dict, status: str) -> None:
+    # Appended even if an identical close exists: only the newest check note counts.
+    if checks.pending(t):
+        t.log.append(entry_for(op, checks.closed_note(status)))
 
 
 def _claim_handler(root, qlog, op):
@@ -173,7 +203,14 @@ def _release(t, op):
 @_with_ticket
 def _set_status(t, op):
     """Move the quest. An open ask keeps it blocked, as for a claim. A forced change closes only the
-    asks its author saw (`seen_asks`) and is refused whole when another ask is open."""
+    asks its author saw (`seen_asks`) and is refused whole when another ask is open. done and dropped
+    apply even behind a newer check, so a confirmation made offline is not lost. A change marked
+    `confirm` answers a check, so it is refused once the quest is no longer to check."""
+    if op.get("confirm") and t.status != op["status"] and not checks.open_check(t):
+        return [AskRefusal(f"confirmation of {t.id} refused: it is no longer to check (it is {t.status})")]
+    behind = None if op["status"] in ("done", "dropped") else _superseded_by_check(t, op)
+    if behind is not None:
+        return behind
     open_now = asks.open_asks(t) if op["status"] != "blocked" else []
     if open_now and not op.get("force"):
         return [AskRefusal(f"status change on {t.id} refused: it has {len(open_now)} open ask(s); "
@@ -185,6 +222,7 @@ def _set_status(t, op):
                            f"made: {listed}; read them in quest inbox, then retry")]
     for a in open_now:
         _log(t, op, asks.format_answer(a.id, "status", f"closed by status {op['status']}"))
+    _close_check(t, op, op["status"])
     t.status = op["status"]
     if t.status in ("done", "dropped"):
         t.owner = None
@@ -195,6 +233,22 @@ def _set_status(t, op):
 @_with_ticket
 def _note(t, op):
     _log(t, op, asks.plain_note(op["text"]))
+    t.updated = op["at"]
+    return []
+
+
+@_with_ticket
+def _check(t, op):
+    """Block the quest, unowned, until the user confirms the work."""
+    entry = entry_for(op, checks.format_check(op["text"]))
+    if entry in t.log:
+        return []  # a replay, possibly behind the note that closed this check
+    refused = checks.refusal(t)
+    if refused:
+        return [AskRefusal(refused)]
+    t.log.append(entry)
+    t.status = "blocked"
+    t.owner = None
     t.updated = op["at"]
     return []
 
@@ -397,6 +451,7 @@ _HANDLERS = {
     "release": _release,
     "set_status": _set_status,
     "note": _note,
+    "check": _check,
     "ask": _ask_handler,
     "answer": _answer,
     "add_link": _add_link,

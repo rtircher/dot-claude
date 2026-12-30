@@ -17,8 +17,8 @@ A shared quest log per repo, kept on a git branch, visible to every session. Goa
 ## Exit codes
 
 - 0: ok.
-- 2: no quest log for this repo, no current quest (for `quest side`), or no such quest id (for `done`, `status` and `retitle`). Offer setup (see below), or use `quest add` for a side quest.
-- 3: take refused, another session holds the quest. Tell the user who holds it. Do not start the work.
+- 2: no quest log for this repo, no current quest (for `quest side`), no such quest id (for `done`, `status`, `check` and `retitle`), or `check` on a done or dropped quest. Offer setup (see below), or use `quest add` for a side quest.
+- 3: take refused, another session holds the quest. Tell the user who holds it. Do not start the work. Or it was marked to check in the meantime: read it with `quest show <id>` first.
 - 4: setup refused, or the log is in a newer format than this plugin supports. Report the message verbatim. Change nothing.
 - 5: busy, another quest command is running. Retry once.
 - 1: any other error (one line). Report it.
@@ -32,6 +32,14 @@ A shared quest log per repo, kept on a git branch, visible to every session. Goa
 5. A merged PR does not finish a quest: note the merge and the next step (`quest note <id> "merged <PR>; next: <step>"`) and keep it open. Finish with `quest done <id>` once nothing is left. If it prints `Back to: <id> <title>`, offer to return with the `quest take <id>` command it shows. `quest drop <id>` gives a quest back. Other statuses: `quest status <id> todo|in_progress|blocked|done|dropped`.
 6. Rename only when the user asks: `quest retitle <id> "<title>"`, or `quest main retitle <id> "<title>"` for a main quest.
 7. If a write prints `(unsynced: will push on next sync)`, mention it to the user once. Do not repeat it.
+
+## To check
+
+When the work has landed and only the user can confirm it, run `quest check <id> "<what to confirm>"`, saying in one line what they should try. Never mark it done in the user's place.
+
+- They say it works: `quest done <id>`.
+- They say it does not: `quest take <id>` to fix it now, or `quest status <id> todo`.
+- Exit 3 means the quest has an open ask: get it answered first.
 
 ## Priorities
 
@@ -49,7 +57,7 @@ Ask when the work needs a decision or an approval you cannot give yourself, and 
 
 - `quest ask <id> "<question>" --consent` for a decision or approval (it blocks the quest until answered; taking the quest does not lift the block), or `--info` for a fact you need. Add `--from <id>` as the asker if it is not the coordinator.
 - `quest answer <id> "<answer>" --ask-at <ask>` once the user decides. Take `<ask>` from the `at` in the inbox line (copy it whole, suffix included); it is required when the quest has several open asks. The quest unblocks and returns to its earlier status once its last open ask is answered. Without `--ask-at` it answers the ask you last saw (your local view; run `quest inbox --sync` first if it shows none); exit 3 means that ask had already closed or was replaced: read `quest inbox`, which also lists skipped answers, and ask again if it still matters. While a quest has an open ask, `quest done` and `quest status` exit 3 unless you pass `--force`, which closes the asks you saw and is refused if another has arrived.
-- `quest inbox` lists what needs the user across every configured repo. Use `--sync` to fetch first. Answer "what needs me" from it.
+- `quest inbox` lists what needs the user across every configured repo. Use `--sync` to fetch first. Answer "what needs me" from it, the quests to check included.
 - Add `--repo <key>` (full key, slug or alias) to act on another repo's log from here.
 - A worker with no way to ask in-session ends its final message with `QUESTION: <text>` on its own line. When the user has turned on `asks.stop_hook`, that line is filed as an ask on the quest it holds, visible on other machines once a quest command syncs here. Otherwise it stays plain text.
 
@@ -74,4 +82,4 @@ Ask when the work needs a decision or an approval you cannot give yourself, and 
 
 ## Command reference
 
-`quest log [--next-limit N] | next | sync | show <id> | add <title> [--main G] [--parent ID] [--link L] | side <title> [--link L] | take <id> | drop <id> | done <id> [--force] | status <id> <status> [--force] | note <id> <text> | link <id> <link> | move <id> <position flag> | retitle <id> <title> | ask <id> <question> --consent|--info [--from WHO] | answer <id> <answer> [--by WHO] [--ask-at ASK] | inbox [--sync] | main add <title> [--link L] | main list | main move <id> <position flag> | main retitle <id> <title> | init --mode same|external [--url URL] | migrate`
+`quest log [--next-limit N] | next | sync | show <id> | add <title> [--main G] [--parent ID] [--link L] | side <title> [--link L] | take <id> | drop <id> | done <id> [--force] | status <id> <status> [--force] | note <id> <text> | check <id> <what to confirm> | link <id> <link> | move <id> <position flag> | retitle <id> <title> | ask <id> <question> --consent|--info [--from WHO] | answer <id> <answer> [--by WHO] [--ask-at ASK] | inbox [--sync] | main add <title> [--link L] | main list | main move <id> <position flag> | main retitle <id> <title> | init --mode same|external [--url URL] | migrate`

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from html import escape
 
+from quests import checks
 from quests.store import QuestLog, Ticket, ticket_key
 
 _CSS = """
@@ -24,6 +25,8 @@ color:var(--muted);margin-right:.4rem;white-space:nowrap}
 .badge.in_progress{color:var(--accent);border-color:var(--accent)}
 .badge.done{color:var(--ok);border-color:var(--ok)}
 .badge.blocked{color:var(--warn);border-color:var(--warn)}
+.badge.to_check{color:var(--card);background:var(--warn);border-color:var(--warn)}
+.confirm{color:var(--warn);overflow-wrap:anywhere}
 .title{font-weight:600;overflow-wrap:anywhere}
 progress{width:100%;max-width:18rem;height:.7rem;vertical-align:middle}
 .goal{display:flex;flex-wrap:wrap;gap:.25rem .75rem;align-items:center}
@@ -47,8 +50,12 @@ def _link(link: str) -> str:
 
 def _ticket(qlog: QuestLog, t: Ticket, kids: dict, seen: set) -> str:
     owner = f' <span class="muted">{_e(t.owner.label)} ({_e(t.owner.where)})</span>' if t.owner else ""
-    parts = [f'<li class="ticket" id="t-{_e(t.id)}"><span class="badge {_e(t.status)}">{_e(t.status)}</span>'
+    status, check = checks.display_status(t), checks.open_check(t)
+    parts = [f'<li class="ticket" id="t-{_e(t.id)}">'
+             f'<span class="badge {_e(status)}">{_e("to check" if check else status)}</span>'
              f'<span class="title">{_e(t.title)}</span>{owner}']
+    if check:
+        parts.append(f'<div class="confirm">Confirm: {_e(check.confirm)}</div>')
     if t.links:
         parts.append('<div class="links">' + " ".join(_link(x) for x in t.links) + "</div>")
     if t.log:

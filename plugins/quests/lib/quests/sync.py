@@ -440,7 +440,7 @@ def submit_built(ref: QuestsRef, build, timeout: float = 5, lock_wait: float | N
         if not items:
             return first, info, fetched, False
         _append_journal(ref, items)
-        last = _sync(ref, timeout, push_min, dl=dl)
+        last = _sync(ref, timeout, push_min, dl=dl, own=tuple(items))
         last.warnings = [w for w in first.warnings if w not in last.warnings] + last.warnings
         return last, info, fetched, True
 

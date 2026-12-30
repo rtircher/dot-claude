@@ -29,6 +29,8 @@ let running: Promise<void> | null = null
 let rerun = false
 // The CLI's answer to the last move; polls do not clear it, the next user action does.
 let moveNote: string | null = null
+// Quests whose Confirmed press is still running.
+const confirming = new Set<string>()
 let timer: { cancel: () => void } | null = null
 let bandTimer: { cancel: () => void } | null = null
 const toggled = new Map<string, boolean>() // group id -> open, as the user left it
@@ -108,19 +110,31 @@ async function openPane($: any) {
   void refresh($)
 }
 
-// Move a quest or main quest, then re-read the log and show the CLI's one-line answer.
-async function moveItem($: any, kind: 'quest' | 'main', id: string, dir: string) {
+// Run a quest command, then re-read the log and show the CLI's one-line answer.
+async function runAndNote($: any, args: string[], failLabel: string) {
   let msg: string
   try {
-    const r = await quest($, [...moveArgs(kind, id, dir), '--session', await ensureSession($)])
+    const r = await quest($, [...args, '--session', await ensureSession($)])
     const line = (r.stdout || r.stderr || 'quest failed').trim().split('\n')[0]
-    msg = r.exitCode === 0 ? line : `Move failed: ${line}`
+    msg = r.exitCode === 0 ? line : `${failLabel}: ${line}`
   } catch (err: any) {
-    msg = `Move failed: ${String(err?.message || err).split('\n')[0]}`
+    msg = `${failLabel}: ${String(err?.message || err).split('\n')[0]}`
   }
   await refresh($)
   moveNote = msg
   redraw($)
+}
+
+// The user's confirmation is what finishes a to-check quest. The row on screen can be out of date, so
+// --confirm refuses a quest that is no longer to check.
+async function confirmDone($: any, id: string) {
+  if (confirming.has(id)) return
+  confirming.add(id)
+  try {
+    await runAndNote($, ['done', id, '--confirm'], 'Not confirmed')
+  } finally {
+    confirming.delete(id)
+  }
 }
 
 // No `quest take` here: the new session claims the quest, so this one never holds it.
@@ -159,7 +173,10 @@ async function loadDetail($: any, id: string) {
   if (detailId !== id) return
   if (q) detail = ticketDetail(q, summaryNow)
   else if (detail?.id !== id) detail = { id, error: `Could not load ${id}` }
-  else detail.ready = detail.ready && Boolean(summaryNow) && mayBeReady(summaryNow, id)
+  else {
+    detail.ready = detail.ready && Boolean(summaryNow) && mayBeReady(summaryNow, id)
+    if (!(summaryNow?.to_check || []).some((t: any) => t.id === id)) detail.check = null
+  }
   redraw($)
 }
 
@@ -244,10 +261,16 @@ export const register: Register = on => {
 
     const moveButtons = (kind: 'quest' | 'main', id: string, key: string, name?: string) =>
       MOVES.map(m => (
-        <Button key={`${key}-${m.dir}`} label={moveLabel(m.dir, name)} onPress={() => moveItem($, kind, id, m.dir)}>
+        <Button key={`${key}-${m.dir}`} label={moveLabel(m.dir, name)} onPress={() => runAndNote($, moveArgs(kind, id, m.dir), 'Move failed')}>
           <Text>{m.glyph}</Text>
         </Button>
       ))
+
+    const confirmButton = (id: string, title: string) => (
+      <Button key={`confirm-${id}`} label={`Confirmed: ${title}`} onPress={() => confirmDone($, id)}>
+        <Text>Confirmed</Text>
+      </Button>
+    )
 
     if (noQuests) return <Text dimColor>No quest log for this repo. Ask Claude to set up quests.</Text>
     if (!summaryNow) return <Text dimColor>{note || 'Loading the quest log...'}</Text>
@@ -268,6 +291,12 @@ export const register: Register = on => {
           {d.parent && (
             <Box flexDirection="row">
               <Button key="parent" plain label={`Side quest of ${d.parent}`} onPress={() => showTicket($, d.parent)} />
+            </Box>
+          )}
+          {d.check && (
+            <Box flexDirection="column">
+              <Text {...note2} color="warning">{d.check}</Text>
+              <Box flexDirection="row">{confirmButton(d.id, d.title)}</Box>
             </Box>
           )}
           {start && feedback('start-note', start)}
@@ -364,8 +393,19 @@ export const register: Register = on => {
       )
     }
 
+    const checkRow = (c: any) => (
+      <Box key={`k-${c.id}`} flexDirection="row" gap={1}>
+        <Text color="warning">●</Text>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+          <Button key={`kn-${c.id}`} plain label={c.title} onPress={() => showTicket($, c.id)} />
+          <Box paddingLeft={gfx ? 1 : 0}><Text {...small} color="warning">{c.confirm}</Text></Box>
+        </Box>
+        <Box flexShrink={0}>{confirmButton(c.id, c.title)}</Box>
+      </Box>
+    )
+
     const group = (g: any) => {
-      const rows = [...g.running.map(runningRow), ...g.ready.map(readyRow)]
+      const rows = [...g.check.map(checkRow), ...g.running.map(runningRow), ...g.ready.map(readyRow)]
       return (
         <Box key={`g-${g.id}`} flexDirection="column" gap={gfx ? 'sm' : 0}>
           <Box flexDirection="row" justifyContent="space-between" gap={1}>

@@ -115,7 +115,7 @@ class InboxTest(unittest.TestCase):
         consent_id, info_id = (a["ask_at"] for a in box["asks"])
         self.assertEqual(consent_id, ask_id(2, "Push the branch?"))
         self.assertEqual(inbox.render_text(box, NOW).split("\n"), [
-            "Needs you: 2 asks, 1 blocked, 1 stale",
+            "Needs you: 2 asks, 0 to check, 1 blocked, 1 stale",
             "ask [consent] dot-files t-ab12c Set up backups: Push the branch? (from t-ab12c, 5h, at %s)" % consent_id,
             "ask [info] repo t-cd34e Rotate keys: Which region? (from coordinator, 1h, at %s)" % info_id,
             "blocked repo t-ef56g Tidy the docs",

@@ -17,6 +17,7 @@ from quests import store
 from quests.store import LogEntry, Ticket
 
 ASK_TAG, ANSWER_TAG, SKIPPED_TAG = "[ask]", "[answer]", "[answer-skipped]"
+CHECK_TAG, CHECK_CLOSED_TAG = "[check]", "[check-closed]"
 CONSENT = ("yes", "no", "unknown")
 ASKABLE = ("todo", "in_progress", "blocked")
 
@@ -109,8 +110,9 @@ def format_answer(ask: str, by: str, answer: str, tag: str = ANSWER_TAG) -> str:
 
 
 def plain_note(text: str) -> str:
-    """The text of a free note, prefixed when it would otherwise parse as an ask or an answer."""
-    return f"note: {text}" if text.startswith((ASK_TAG, ANSWER_TAG, SKIPPED_TAG)) else text
+    """The text of a free note, prefixed when it would otherwise parse as an ask, an answer or a check."""
+    tags = (ASK_TAG, ANSWER_TAG, SKIPPED_TAG, CHECK_TAG, CHECK_CLOSED_TAG)
+    return f"note: {text}" if text.startswith(tags) else text
 
 
 def _scan(t: Ticket) -> tuple[list[Ask], set[str]]:

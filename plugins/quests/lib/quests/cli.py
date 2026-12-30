@@ -10,7 +10,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import asks, encumbrance, inbox, locate, migrate, ops, render_html, setup, store, sync, views
+from quests import asks, checks, encumbrance, inbox, locate, migrate, ops, render_html, setup, store, sync, views
 from quests.locate import QuestsRef
 
 NO_QUESTS = "No quest log for this repo. Run: quest init --mode same|external [--url URL]"
@@ -87,6 +87,8 @@ def _parser() -> argparse.ArgumentParser:
         s.add_argument("id")
         if name == "done":
             _force_flag(s)
+            s.add_argument("--confirm", action="store_true", dest="confirming",
+                           help="only if the quest is still to check: the user confirmed the work")
     s = sub.add_parser("add", parents=[c])
     s.add_argument("title")
     s.add_argument("--main", dest="goal")
@@ -102,6 +104,9 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("note", parents=[c])
     s.add_argument("id")
     s.add_argument("text")
+    s = sub.add_parser("check", parents=[c])
+    s.add_argument("id")
+    s.add_argument("confirm", help="what the user is to confirm")
     s = sub.add_parser("link", parents=[c])
     s.add_argument("id")
     s.add_argument("link")
@@ -205,8 +210,9 @@ class _Ctx:
         """Why applying op refused it, if it did."""
         return next((str(w) for w in self.warnings if isinstance(w, ops.Rejected) and w.op == op), None)
 
-    def submit_built(self, build):
-        """Run build(quest log) under the log lock on the freshest state; returns (info, fetched, sent)."""
+    def submit_built(self, build, skip=None):
+        """Run build(quest log) under the log lock on the freshest state; returns (info, fetched, sent).
+        The warnings matched by skip are the caller's to report."""
         def decide(qlog, fetched):
             if qlog is None:
                 raise _Fail("quest log not fetched yet (remote unreachable); try again when online")
@@ -223,7 +229,7 @@ class _Ctx:
             _report_sync(sync.SyncResult(False, getattr(e, "first_warnings", [])))  # what the first pass replayed
             raise
         if sent:
-            self._record(res)
+            self._record(res, skip)
         else:
             _report_sync(res)  # the first pass can still have replayed something worth saying
         return info, fetched, sent
@@ -279,15 +285,19 @@ def _cmd_show(ctx: _Ctx) -> int:
     if qlog is None:
         return _not_fetched(ctx)
     t = _find(qlog, ctx.args.id)
-    lines = [f"{t.id}  {t.title}", f"status: {t.status}", f"main quest: {t.goal or '-'}",
+    status, check = checks.display_status(t), checks.open_check(t)
+    confirm = check.confirm if check else None
+    lines = [f"{t.id}  {t.title}", f"status: {status}", f"main quest: {t.goal or '-'}",
              f"parent: {t.parent or '-'}",
              "owner: " + (f"{t.owner.label} ({t.owner.where})" if t.owner else "-")]
+    if confirm:
+        lines.append(f"check: {confirm}")
     if t.links:
         lines.append("links: " + ", ".join(t.links))
     lines += [f"  {e.at} ({e.session}) {e.text}" for e in t.log]
     skipped = asks.skipped_answers(t)
     lines += [f"skipped answer (by {x.by}, for {x.ask}, which had closed): {x.answer}" for x in skipped]
-    ctx.emit({**dataclasses.asdict(t), "ready": views.is_ready(qlog, t), "skipped": [dataclasses.asdict(x) for x in skipped]}, "\n".join(lines))
+    ctx.emit({**dataclasses.asdict(t), "status": status, "check": confirm, "ready": views.is_ready(qlog, t), "skipped": [dataclasses.asdict(x) for x in skipped]}, "\n".join(lines))
     return 0
 
 
@@ -369,10 +379,14 @@ def _cmd_take(ctx: _Ctx) -> int:
         extra["takeover_from"] = t.owner.session
     owner = {"session": ctx.session, "label": ctx.label, "where": ctx.where,
              "claimed_at": store.now_iso()}
-    code = ctx.submit(ctx.op("claim", id=t.id, owner=owner, **extra))
+    op = ctx.op("claim", id=t.id, owner=owner, **extra)
+    code = ctx.submit(op)
     if code == 3:
         ctx.out(f"Take refused: {t.id} was taken by another session first")
         return 3
+    own = ctx.refusal(op)
+    if own:
+        return _refused(ctx, own)
     now = _applied(ctx, t.id)
     waiting = len(asks.open_asks(now)) if now is not None and now.status == "blocked" else 0
     ctx.emit({"id": t.id, "synced": ctx.synced, **({"blocked_on_asks": waiting} if waiting else {})},
@@ -424,17 +438,20 @@ def _local_asks(ctx: _Ctx) -> list:
     return asks.open_asks(t) if t else []
 
 
-def _set_status(ctx: _Ctx, seen: list[str], status: str) -> int | None:
+def _refused(ctx: _Ctx, why: str) -> int:
+    ctx.emit({"id": ctx.args.id, "refused": True, "error": why}, f"quest: {why}")
+    return 3
+
+
+def _set_status(ctx: _Ctx, seen: list[str], status: str, **fields) -> int | None:
     """Submit the status change, carrying the asks open in the view it was made from; the exit
     code 3 when it is refused (reported here), else None."""
-    fields = {"force": True} if ctx.args.force else {}
+    if ctx.args.force:
+        fields["force"] = True
     op = ctx.op("set_status", id=ctx.args.id, status=status, seen_asks=seen, **fields)
     ctx.submit(op)
     own = ctx.refusal(op)
-    if own is None:
-        return None
-    ctx.emit({"id": ctx.args.id, "refused": True, "error": own}, f"quest: {own}")
-    return 3
+    return None if own is None else _refused(ctx, own)
 
 
 def _cmd_status(ctx: _Ctx) -> int:
@@ -454,7 +471,11 @@ def _cmd_done(ctx: _Ctx) -> int:
     qlog, _ = ctx.load()
     _need_quest(qlog, ctx.args.id)
     t = qlog.tickets.get(ctx.args.id) if qlog else None
-    refused = _set_status(ctx, seen, "done")
+    confirming = ctx.args.confirming
+    if confirming and (t is None or not checks.open_check(t)):
+        now = checks.display_status(t) if t is not None else "not fetched yet"
+        return _refused(ctx, f"{ctx.args.id} is no longer to check (it is {now}); nothing changed")
+    refused = _set_status(ctx, seen, "done", **({"confirm": True} if confirming else {}))
     if refused:
         return refused
     parent = qlog.tickets.get(t.parent) if t is not None and t.parent else None
@@ -515,6 +536,33 @@ def _cmd_ask(ctx: _Ctx) -> int:
     if not blocked:  # the quest was finished elsewhere first; the ask is only a note
         note += f" (not blocked: quest is {t.status if t else 'unknown'})"
     ctx.emit({"id": a.id, "replaced": replaced, "blocked": blocked, "synced": ctx.synced}, f"Asked {a.id}{note}")
+    ctx.tail()
+    return 0
+
+
+def _cmd_check(ctx: _Ctx) -> int:
+    a = ctx.args
+    try:
+        checks.format_check(a.confirm)
+    except ValueError as e:
+        raise _Usage(str(e)) from e
+
+    def code(t):
+        return 2 if t is not None and t.status in ("done", "dropped") else 3
+
+    def build(t):
+        refused = checks.refusal(t)
+        if refused:
+            raise _Fail(refused, code(t))
+        op = ctx.op("check", id=t.id, text=a.confirm)
+        return [op], op
+
+    op, _, _ = ctx.submit_built(build, skip=lambda w: isinstance(w, ops.Rejected) and w.op.get("op") == "check")
+    own = ctx.refusal(op)
+    if own:  # the log changed between the decision and the push
+        _refused(ctx, own)
+        return code(_applied(ctx, a.id))
+    ctx.emit({"id": a.id, "synced": ctx.synced}, f"To check: {a.id}")
     ctx.tail()
     return 0
 
@@ -763,7 +811,7 @@ def _cmd_main(ctx: _Ctx) -> int:
 _COMMANDS = {
     "log": _cmd_log, "html": _cmd_html, "show": _cmd_show, "next": _cmd_next, "sync": _cmd_sync,
     "add": _cmd_add, "take": _cmd_take, "note": _cmd_note, "main": _cmd_main, "move": _cmd_move, "retitle": _cmd_retitle, "side": _cmd_side, "done": _cmd_done,
-    "ask": _cmd_ask, "answer": _cmd_answer,
+    "ask": _cmd_ask, "answer": _cmd_answer, "check": _cmd_check,
     "drop": _simple_write("release", "Dropped {id}"),
     "status": _cmd_status,
     "link": _simple_write("add_link", "Linked {id}", link="link"),

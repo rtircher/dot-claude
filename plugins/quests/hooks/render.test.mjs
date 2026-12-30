@@ -305,6 +305,31 @@ test('reopening forgets all but a starting one and a start less than two minutes
   assert.deepEqual([...m.keys()], ['t1', 'busy'])
 })
 
+const toCheck = (id, goal) => ({ id, title: `Title ${id}`, goal, confirm: `Try ${id}`, at: '2026-01-01T00:00:00Z' })
+
+test('to-check quests show in their main quest group, which opens; others go to Other quests', () => {
+  const s = fixture()
+  s.sessions = []
+  s.to_check = [toCheck('t-aa001', 'g2'), toCheck('t-aa002', 'gone'), toCheck('t-aa003', null)]
+  assert.deepEqual(group(s, 'g2').check, [{ id: 't-aa001', title: 'Title t-aa001', confirm: 'Try t-aa001' }])
+  assert.equal(group(s, 'g2').open, true)
+  assert.deepEqual(group(s, 'other').check.map((c) => c.id), ['t-aa002', 't-aa003'])
+  assert.equal(group(s, 'other').open, true)
+  assert.deepEqual(group(fixture(), 'g2').check, [])
+})
+
+test('band: counts the quests to check', () => {
+  const s = { ...fixture(), to_check: [toCheck('t-aa001', 'g1'), toCheck('t-aa002', 'g1')] }
+  assert.equal(bandText(s), 'Quests: 3 in progress · 2 to check · next: Example task 1')
+})
+
+test('ticket detail: a to-check quest carries what to confirm', () => {
+  const d = ticketDetail(quest({ status: 'to_check', ready: false, check: 'Try it' }), fixture())
+  assert.equal(d.meta, 'To check · Example goal · t-aa001')
+  assert.equal(d.check, 'Try it')
+  assert.equal(ticketDetail(quest(), fixture()).check, null)
+})
+
 test('a too-new log shows its message and not the unsynced warning', () => {
   const vm = renderGlance({ ...fixture(), synced: false, format_error: 'needs a newer plugin' })
   assert.equal(vm.formatError, 'needs a newer plugin')

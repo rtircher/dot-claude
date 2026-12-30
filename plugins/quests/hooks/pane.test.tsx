@@ -67,16 +67,23 @@ async function boot($: any, on: any, result: unknown) {
     showExit: 0,
     limits: [] as string[],
     answer: async () => result,
+    quest: QUEST as any,
+    runs: [] as string[][],
+    done: async () => ({ exitCode: 0, stdout: 'Done t-cc009', stderr: '' }),
   }
   on('command.register', () => ({ value: { command: 'quests' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'me' }))
   on('session.cwd', () => ({ value: '/repo' }))
-  on('process.run', (_: any, e: any) => {
+  on('process.run', async (_: any, e: any) => {
+    if (e.argv[1] === 'done') {
+      world.runs.push(e.argv.slice(1))
+      return { value: await world.done() }
+    }
     const show = e.argv[1] === 'show'
     if (e.argv[1] === 'log') world.limits.push(e.argv[e.argv.indexOf('--next-limit') + 1])
-    return { value: { exitCode: show ? world.showExit : 0, stdout: JSON.stringify(show ? QUEST : world.summary), stderr: '' } }
+    return { value: { exitCode: show ? world.showExit : 0, stdout: JSON.stringify(show ? world.quest : world.summary), stderr: '' } }
   })
   on('mcp.call', async (_: any, e: any) => {
     calls.push(e)
@@ -303,6 +310,60 @@ test('a late failure does not take over a newer start still in flight', async ($
   await Promise.all([one, two])
   await ui.redraw()
   expect((await ui.find({ key: 'r-t-aa001' }))?.text).toMatch(FEEDBACK.started)
+  await ui.unmount()
+})
+
+const TO_CHECK = {
+  ...SUMMARY,
+  to_check: [{ id: 't-cc009', title: 'Show the total', goal: 'g-2', confirm: 'Open the cart and see it', at: '2026-01-01T00:00:00Z' }],
+}
+
+test('a to-check row draws on every surface, and Confirmed marks the quest done once', async ($, on) => {
+  const { clock, world } = await boot($, on, RESULTS.card)
+  world.summary = TO_CHECK
+  let release = () => {}
+  world.done = () => new Promise(resolve => {
+    release = () => resolve({ exitCode: 0, stdout: 'Done t-cc009', stderr: '' })
+  })
+  await clock.advance(60_000)
+
+  for (const surface of SURFACES) {
+    const ui = await openPane($, surface)
+    // Open by default, although an earlier group already holds ready quests.
+    const row = await ui.find({ key: 'k-t-cc009' })
+    expect(row?.text).toContain('Open the cart and see it')
+    expect((await ui.find({ key: 'confirm-t-cc009' }))?.text).toBe('Confirmed')
+    await ui.unmount()
+  }
+
+  const ui = await openPane($)
+  const presses = Promise.all([ui.press({ key: 'confirm-t-cc009' }), ui.press({ key: 'confirm-t-cc009' })])
+  await clock.advance(1)
+  expect(world.runs).toHaveLength(1)
+  expect(world.runs[0].slice(0, 3)).toEqual(['done', 't-cc009', '--confirm'])
+  world.summary = SUMMARY
+  release()
+  await presses
+  await ui.redraw()
+  expect(await ui.find({ key: 'k-t-cc009' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Done t-cc009' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a refused confirmation says why, in the detail view too', async ($, on) => {
+  const { clock, world } = await boot($, on, RESULTS.card)
+  world.summary = TO_CHECK
+  world.quest = { ...QUEST, id: 't-cc009', status: 'to_check', ready: false, check: 'Open the cart and see it' }
+  world.done = async () => ({ exitCode: 3, stdout: 'quest: t-cc009 is no longer to check (it is in_progress); nothing changed', stderr: '' })
+  await clock.advance(60_000)
+  const ui = await openPane($)
+
+  await ui.press({ key: 'kn-t-cc009' })
+  expect(await ui.find({ type: 'Text', text: 'Open the cart and see it' })).toBeDefined()
+  await ui.press({ key: 'confirm-t-cc009' })
+  expect(world.runs).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: /Not confirmed: quest: t-cc009 is no longer to check/ })).toBeDefined()
+  expect(await ui.find({ key: 'confirm-t-cc009' })).toBeDefined()
   await ui.unmount()
 })
 

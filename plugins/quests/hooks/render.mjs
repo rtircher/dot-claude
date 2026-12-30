@@ -74,8 +74,11 @@ function groupsOf(summary, { toggled = new Map(), showAll = new Set() }) {
         }
       })
     const ready = (summary.next || []).filter((t) => groupOf(t.goal) === g.id)
-    if (other && !running.length && !ready.length) return []
-    const byDefault = running.length > 0 || (ready.length > 0 && !readySeen)
+    const check = (summary.to_check || [])
+      .filter((t) => groupOf(t.goal) === g.id)
+      .map(({ id, title, confirm }) => ({ id, title, confirm }))
+    if (other && !check.length && !running.length && !ready.length) return []
+    const byDefault = check.length > 0 || running.length > 0 || (ready.length > 0 && !readySeen)
     if (ready.length) readySeen = true
     const open = toggled.get(g.id) ?? byDefault
     const progress = other ? null : `${g.done} of ${g.total}`
@@ -87,6 +90,7 @@ function groupsOf(summary, { toggled = new Map(), showAll = new Set() }) {
       open,
       fraction: g.total > 0 ? g.done / g.total : 0,
       right: [!open && ready.length ? `${ready.length} ready` : null, progress].filter(Boolean).join(' · '),
+      check,
       running,
       ready: listed,
       hidden: ready.length - listed.length,
@@ -108,7 +112,9 @@ export function renderGlance(summary, opts = {}) {
   }
 }
 
-const STATUS = { todo: 'To do', in_progress: 'In progress', blocked: 'Blocked', done: 'Done', dropped: 'Dropped' }
+const STATUS = {
+  todo: 'To do', in_progress: 'In progress', blocked: 'Blocked', to_check: 'To check', done: 'Done', dropped: 'Dropped',
+}
 
 export function ticketDetail(t, summary) {
   const goal = (summary?.goals || []).find((g) => g.id === t.goal)
@@ -116,6 +122,7 @@ export function ticketDetail(t, summary) {
     id: t.id,
     title: t.title,
     ready: Boolean(t.ready),
+    check: t.check || null,
     meta: [t.ready ? 'Ready' : STATUS[t.status] || t.status, goal?.title || t.goal, t.id].filter(Boolean).join(' · '),
     owner: t.owner ? `Owner: ${t.owner.label} (${t.owner.where})` : null,
     parent: t.parent || null,
@@ -239,7 +246,8 @@ export function bandText(summary, opts = {}) {
   if (!summary) return null
   if (summary.fetched === false) return 'Quests: not fetched yet (remote unreachable)'
   const n = (summary.sessions || []).length
-  const head = `Quests: ${n ? `${n} in progress` : 'nothing in progress'}`
+  const k = (summary.to_check || []).length
+  const head = `Quests: ${n ? `${n} in progress` : 'nothing in progress'}${k ? ` · ${k} to check` : ''}`
   const tail = summary.synced === false ? ' · unsynced' : ''
   const first = (summary.next || [])[0]
   if (!first) return `${head} · nothing ready${tail}`

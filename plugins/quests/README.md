@@ -28,7 +28,7 @@ Note: pushed quest content (titles, notes, links) is visible to anyone with acce
 
 ## Commands
 
-- `/quests` opens the Quest log pane (desktop app): one list grouped by main quest, each group holding its sessions in progress and its ready quests (todo, unclaimed, unblocked), with work outside an open main quest under **Other quests**. Press **►** on a ready quest to open a new session on it, or open the quest and press **Start session**; that session claims the quest. The app either starts it at once or leaves a card in the chat to start it from. **Reorder main quests** hides the quest rows and shows move arrows under each main quest until you press **Done reordering**.
+- `/quests` opens the Quest log pane (desktop app): one list grouped by main quest, each group holding its sessions in progress and its ready quests (todo, unclaimed, unblocked), with work outside an open main quest under **Other quests**. Quests to check come first in their group, which is then open by default: each shows what to confirm and a **Confirmed** button that runs `quest done <id>` (also in the quest's detail view), and the band above the prompt says `N to check`. Press **►** on a ready quest to open a new session on it, or open the quest and press **Start session**; that session claims the quest. The app either starts it at once or leaves a card in the chat to start it from. **Reorder main quests** hides the quest rows and shows move arrows under each main quest until you press **Done reordering**.
 - `/quests:log` is the skill Claude uses to read and update the log. It also triggers on its own when you ask "what's next" or park a side quest.
 
 The skill must not be named `quests`: a skill named after its plugin takes the bare `/quests`, and the engine then refuses to register the pane command. `hooks/commands.test.mjs` guards this.
@@ -70,10 +70,11 @@ All commands accept `--json` and `--session <id>`. Every command except `init`, 
 | `quest side <title> [--link L]` | Create a quest under the quest this session is on |
 | `quest take <id>` | Take a quest (takes over only a stale claim) |
 | `quest drop <id>` | Give a quest back |
-| `quest done <id> [--force]` | Mark done; if the parent is not done, prints how to go back to it |
+| `quest done <id> [--force] [--confirm]` | Mark done; if the parent is not done, prints how to go back to it. `--confirm` does it only while the quest is still to check (see To check) |
 | `quest status <id> <status> [--force]` | `todo`, `in_progress`, `blocked`, `done`, `dropped` |
 | `quest note <id> <text>` | Append a note |
 | `quest link <id> <link>` | Attach a doc or URL |
+| `quest check <id> <what to confirm>` | Mark landed work that only waits for your confirmation (see To check) |
 | `quest main add <title> [--link L]` / `quest main list` | Manage main quests |
 | `quest move <id> --top\|--bottom\|--up\|--down\|--before ID\|--after ID` | Reorder a quest within its main quest |
 | `quest move <id> --main <g-id>` | Move a quest and its sub-quests to another main quest |
@@ -81,13 +82,25 @@ All commands accept `--json` and `--session <id>`. Every command except `init`, 
 | `quest retitle <id> <title>` / `quest main retitle <id> <title>` | Rename a quest or a main quest |
 | `quest ask <id> <question> (--consent\|--info) [--from WHO]` | Block a quest on a question (see Asks and the inbox) |
 | `quest answer <id> <answer> [--by WHO] [--ask-at ASK]` | Answer an open ask; the quest unblocks when none is left |
-| `quest inbox [--sync]` | Open asks, blocked quests and stale claims across every configured log |
+| `quest inbox [--sync]` | Open asks, quests to check, blocked quests and stale claims across every configured log |
 | `quest sync` | Fetch and push now |
 | `quest html [--out PATH]` | Write the whole log as one HTML page |
 
 `quest side` needs a current quest (one this session has taken and not finished); without one it exits 2 and says to use `quest add`.
 
-Exit codes: 0 ok, 1 error, 2 no quest log (or no current quest for `side`, an unknown id for `done` and `status`, an unknown or ambiguous `--repo` key, `ask` on a quest that is done or dropped, or `answer` on a quest with several open asks and no `--ask-at`), 3 take refused (`done` or `status` refused by an open ask; `answer` with no ask open in the local view, when its ask is no longer open, or when it landed as a skipped answer), 4 setup or migration refused, 5 busy.
+Exit codes: 0 ok, 1 error, 2 no quest log (or no current quest for `side`, an unknown id for `done`, `status` and `check`, an unknown or ambiguous `--repo` key, `ask` or `check` on a quest that is done or dropped, or `answer` on a quest with several open asks and no `--ask-at`), 3 take refused (`done`, `status` or `check` refused by an open ask; `take` or `status` on a quest marked to check after the change was made; `done --confirm` on a quest no longer to check; `answer` with no ask open in the local view, when its ask is no longer open, or when it landed as a skipped answer), 4 setup or migration refused, 5 busy.
+
+## To check
+
+A quest is "to check" when its work has landed and only your confirmation is left. `quest check <id> "<what to confirm>"` appends `[check] <what to confirm>` (one line), sets the status to `blocked` and clears the owner. It exits 2 on an unknown, done or dropped quest and 3 while an ask is open. A second check replaces the text. It is not a value of `quest status`.
+
+- Say it works: `quest done <id>`, or **Confirmed** in the pane. The button runs `quest done <id> --confirm`, which changes nothing and exits 3 when the quest is no longer to check, because the pane can be out of date. Say it does not work: `quest take <id>` or `quest status <id> <status>`. Each of these adds `[check-closed] <status>` (`confirmed` for done), so a later `blocked` does not bring the check back.
+- A `take` or `status` made before the check but synced after it (offline, or from a machine whose clock runs behind) does not undo the check: the command exits 3, or the sync that replays it prints a warning, both with the time of the check. `done` and `dropped` still apply.
+- An ask on a to-check quest does not close the check: once answered, the quest is to check again.
+- `quest show` reports status `to_check` and a `check` field. `quest log` has a "To check" section (`to_check` in `--json`), the inbox lists it, and the HTML page gives it its own badge. It does not count as done, is never next up and is never stale.
+- Older plugin versions show a blocked quest with the `[check]` note and can still take or close it. The log format does not change. A close made by an older version adds no `[check-closed]` note, so a newer one shows the quest as to check again if it goes back to `blocked` without passing through a newer `done`, `status` or `take`.
+
+A free `quest note` starting with `[check]` or `[check-closed]` is stored with a `note: ` prefix.
 
 ## Asks and the inbox
 
@@ -123,13 +136,13 @@ A skipped answer stays listed by `quest inbox` and `quest show` (`skipped` in `-
 
 While a quest has an open ask, `quest done` and `quest status` (to anything but `blocked`) are refused with exit 3 and a message naming `quest answer`. `--force` makes the change and closes the asks that were open in the view it was made from (each op carries them as `seen_asks`) with `[answer] ask=<id> by=status :: closed by status <status>`; if another ask is open when it applies, the whole change is refused. A refused change never applies later: the journaled op is replaced by a note in the quest log recording the refusal, and the replay that refuses it prints a warning. A free `quest note` whose text starts with `[ask]`, `[answer]` or `[answer-skipped]` is stored with a `note: ` prefix so it never parses as one.
 
-`quest inbox` reads every configured log from the local checkouts (`--sync` fetches them first) and prints a `Needs you: N asks, N blocked, N stale` header, then one line per open ask:
+`quest inbox` reads every configured log from the local checkouts (`--sync` fetches them first) and prints a `Needs you: N asks, N to check, N blocked, N stale` header, then one line per open ask:
 
 ```
 ask [consent|info] <repo> <id> <title>: <question> (from <asker>, <age>, at <ask>)
 ```
 
-Asks sort consent first, oldest first; skipped answers follow. Blocked quests without an ask and stale claims follow, then a line for any log that is unfetched, unreadable, needs a newer plugin, or was last synced over an hour ago. In `--json`, each ask has `ask_at` (the current ask's id, what `--ask-at` takes) and `asked_at` (the oldest ask it superseded, else its own time: the age shown). Last sync is the mtime of the per-log `journal/<slug>.synced` marker in the state directory, touched on each successful fetch.
+Asks sort consent first, oldest first; skipped answers follow, then quests to check, oldest first, as `check <repo> <id> <title>: <what to confirm> (<age>)` (`check` in `--json`). Blocked quests with neither an ask nor a check and stale claims follow, then a line for any log that is unfetched, unreadable, needs a newer plugin, or was last synced over an hour ago. In `--json`, each ask has `ask_at` (the current ask's id, what `--ask-at` takes) and `asked_at` (the oldest ask it superseded, else its own time: the age shown). Last sync is the mtime of the per-log `journal/<slug>.synced` marker in the state directory, touched on each successful fetch.
 
 ### Repo keys
 

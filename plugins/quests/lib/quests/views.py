@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from quests import store
+from quests import checks, store
 from quests.store import (
     FORMAT,
     QuestLog,
@@ -159,12 +159,16 @@ def summary(qlog, sessions, now, current_session, synced, next_limit=5) -> dict:
     ready = [t for t in qlog.tickets.values() if is_ready(qlog, t)]
     ready.sort(key=lambda t: (order.get(t.goal, 10**9), ticket_key(t)))
     nxt = [{"id": t.id, "title": t.title, "goal": t.goal} for t in ready[:next_limit]]
+    to_check = [{"id": t.id, "title": t.title, "goal": t.goal, "confirm": c.confirm, "at": c.at}
+                for t in qlog.tickets.values() if (c := checks.open_check(t))]
+    to_check.sort(key=lambda x: (x["at"], x["id"]))
 
     out = {
         "repo": qlog.meta.get("code_repo", ""),
         "synced": synced,
         "goals": goals,
         "sessions": entries,
+        "to_check": to_check,
         "next": nxt,
         "next_more": max(0, len(ready) - next_limit),
         "stale": stale,
@@ -195,6 +199,7 @@ def render_text(s: dict) -> str:
     for e in s["sessions"]:
         chain = " > ".join(c["title"] for c in e["chain"])
         sess_rows.append(f"  {e['label']} ({e['state']}): {chain}")
+    check_rows = [f"  {c['id']} {c['title']}: {c['confirm']}" for c in s["to_check"]]
     next_rows = [f"  {n['title']}" for n in s["next"]]
     stale_rows = [f"  {x['title']} ({x['owner_label']})" for x in s["stale"]]
 
@@ -202,10 +207,11 @@ def render_text(s: dict) -> str:
     lines = [head]
     avail = MAX_LINES - 1
     sections = [("Main quests", goal_rows, "main quests"), ("In progress", sess_rows, "sessions"),
-                ("Next up", next_rows, "quests"), ("Stale quests", stale_rows, "quests")]
+                ("To check", check_rows, "quests"), ("Next up", next_rows, "quests"),
+                ("Stale quests", stale_rows, "quests")]
     extras = {"Next up": s["next_more"]}
     sections = [x for x in sections if x[1]]
-    caps = {"Main quests": 6, "In progress": 8, "Next up": 7, "Stale quests": 4}
+    caps = {"Main quests": 6, "In progress": 8, "To check": 4, "Next up": 7, "Stale quests": 4}
     for name, rows, label in sections:
         cap = min(caps[name], avail - (len(sections) - sections.index((name, rows, label)) - 1) * 2)
         block = _section(name, rows, cap, label, extras.get(name, 0))

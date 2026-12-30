@@ -148,7 +148,7 @@ class CliTest(unittest.TestCase):
         code, out, _ = self.run_cli("log", "--json")
         self.assertEqual(code, 0)
         data = json.loads(out)
-        self.assertEqual(set(data), {"repo", "synced", "goals", "sessions", "next", "next_more", "stale"})
+        self.assertEqual(set(data), {"repo", "synced", "goals", "sessions", "to_check", "next", "next_more", "stale"})
         self.assertTrue(data["synced"])
         self.assertEqual(data["goals"][0]["title"], "Example goal")
         self.assertEqual(data["next"][0]["title"], "Set up backups")
