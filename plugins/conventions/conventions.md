@@ -73,6 +73,15 @@ subagents.
   returns the path and a ~5-line summary. Pull detail back with a targeted
   Read or Grep of that file, never by resuming the agent to re-emit it (the
   re-emit lands in main context in full).
+- **Never leave a background agent unwatched.** Schedule a check-in about 5
+  minutes after dispatch, and again every 5 until it reports. Judge progress by
+  cheap evidence (last-activity time, new files, logs, commits), not by asking
+  the agent or reading its transcript. No movement since the last check: diagnose
+  and unblock it now, or stop it and re-dispatch.
+- **Briefs make slow checks fail fast.** Tell the agent to prove a check on one
+  case before the full run, keep timeouts short, print results as they come, and
+  stop after 3 identical failures in a row. If the known-good baseline fails too,
+  the check is broken, not the code.
 - **At most 3 concurrent agents that mutate a worktree or run builds/tests**
   (they contend for memory and CPU); queue the rest. Read-only research and
   review agents may exceed that, up to about 6.
