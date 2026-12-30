@@ -1,8 +1,17 @@
 name: cloud-parity tests
 
-# Run the scaffold's static checks and fake-harness suites on PRs that touch it.
+# Run the scaffold's static checks and fake-harness suites on PRs and pushes to
+# main that touch it.
 # Mirrors the local gate: bash plugins/dev/scaffold/tests/run-tests.sh
 on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/dev/scaffold/**"
+      - "plugins/dev/scripts/**"
+      - "plugins/dev/skills/*/scripts/**"
+      - "scripts/**"
+      - ".github/workflows/cloud-parity-tests.yml"
   pull_request:
     paths:
       - "plugins/dev/scaffold/**"

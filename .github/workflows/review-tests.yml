@@ -1,0 +1,30 @@
+name: review tests
+
+# Run the dev plugin's review workflow and external reviewer tests on PRs and
+# pushes to main that touch them.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/dev/**"
+      - ".github/workflows/review-tests.yml"
+  pull_request:
+    paths:
+      - "plugins/dev/**"
+      - ".github/workflows/review-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Run review tests
+        run: node --test plugins/dev/workflows/*.test.mjs plugins/dev/skills/*/scripts/*.test.mjs

@@ -1,7 +1,12 @@
 name: quests tests
 
-# Run the quests plugin's unit tests on PRs that touch it.
+# Run the quests plugin's unit tests on PRs and pushes to main that touch it.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/quests/**"
+      - ".github/workflows/quests-tests.yml"
   pull_request:
     paths:
       - "plugins/quests/**"
@@ -31,5 +36,6 @@ jobs:
       - name: Run glance pane tests
         run: node --test plugins/quests/hooks/render.test.mjs plugins/quests/hooks/commands.test.mjs
 
+      # npm 12 skips install scripts by default, and claude-code's script installs its binary.
       - name: Run glance pane engine tests
-        run: npx -y @anthropic-ai/claude-code@2.1.358 plugin test plugins/quests
+        run: npx -y --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@2.1.358 plugin test plugins/quests
