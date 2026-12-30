@@ -262,3 +262,49 @@ everything rather than glance.
   it works in hooks and in sessions.
 - How the pane gets its data and refreshes (file watch vs polling).
 - Thresholds (idle time before a claim is stale, how many "next up" items).
+
+## Addendum (2026-12-30): keeping quests current
+
+A session can merge something and end while its quest still says "in progress" or
+"todo". Hooks bring such quests to Claude's attention. A hook never changes a quest's
+status, because it cannot know what a commit means for a quest. It prompts, Claude
+judges, the user confirms.
+
+### Landed commits
+
+The log holds a marker: the last commit on the remote default branch that was compared
+with the quests. At session start and at the end of a turn, a session is shown the
+commits after it with the open quests, and moves the marker with `quest landed` when it
+has compared them.
+
+- **The marker lives in the log, not on each machine.** Comparing is work for the repo
+  as a whole. A marker per machine would raise the same commits once on every machine,
+  and a cloud session, whose machine state is thrown away, would start from nothing each
+  time. The cost is that two sessions can move it at once, so the op names the marker it
+  was made from and does nothing when that has changed.
+- **No new log format.** The marker is a key in `board.json`, and older plugins keep keys
+  they do not know. A higher format number would have locked them out of the log.
+- **One session is asked at a time**, per machine, for 30 minutes or until it ends. Every
+  open session sees the same commits, and asking all of them would produce the same
+  update several times. A session that ignores the question does not lose it: the marker
+  has not moved, so a later session is asked.
+- **A first run raises nothing.** Without a marker the whole history would be "new", so
+  the marker starts at the current tip.
+- **A marker this clone does not have stays when it is dated after the named commit.** The
+  clone is more likely behind than the history rewritten, and a move would pull it back.
+- **The newest 100 asks are remembered, whatever their tip.** Clones of one repo can sit
+  at different tips, so an ask about another tip is not out of date.
+- **Only session start uses the network.** The end of a turn compares local refs, so it
+  stays fast and works offline. A commit landed elsewhere is seen at the next fetch.
+
+### To check
+
+Work can be finished from Claude's side and still wait for the user to confirm it.
+`quest check <id> "<what to confirm>"` says so.
+
+- **It is stored as `blocked` plus a `[check]` note, not as a new status.** An older
+  plugin would reject or mishandle a status it does not know, and raising the format to
+  protect it would lock it out. This way it shows a blocked quest with a readable note,
+  and can still take it or close it.
+- **It is not done.** It does not count as progress and a hook never sets it. Only the
+  user's confirmation closes it.

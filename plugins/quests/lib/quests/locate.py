@@ -53,13 +53,13 @@ def _git(cwd: Path, *args: str, timeout: float | None = None) -> str | None:
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def _common_dir(cwd: Path) -> str | None:
-    out = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+def _common_dir(cwd: Path, timeout: float | None = None) -> str | None:
+    out = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=timeout)
     return str(Path(out).resolve()) if out else None
 
 
-def _origin_url(cwd: Path) -> str | None:
-    return _git(cwd, "config", "--get", "remote.origin.url") or None
+def _origin_url(cwd: Path, timeout: float | None = None) -> str | None:
+    return _git(cwd, "config", "--get", "remote.origin.url", timeout=timeout) or None
 
 
 def normalize_url(url: str) -> str:
@@ -75,11 +75,12 @@ def normalize_url(url: str) -> str:
     return host.lower() + sep + rest
 
 
-def repo_key(cwd: Path) -> str | None:
-    common = _common_dir(Path(cwd))
+def repo_key(cwd: Path, timeout: float | None = None) -> str | None:
+    """The key of cwd's repo, None outside one; timeout bounds each of the two git calls."""
+    common = _common_dir(Path(cwd), timeout)
     if common is None:
         return None
-    origin = _origin_url(Path(cwd))
+    origin = _origin_url(Path(cwd), timeout)
     if origin:
         return normalize_url(origin)
     return "local-" + hashlib.sha1(common.encode("utf-8")).hexdigest()[:10]
@@ -209,9 +210,9 @@ class UnknownKey(Exception):
         self.matches = matches or []
 
 
-def cached_ref(cwd: Path) -> QuestsRef | None:
+def cached_ref(cwd: Path, timeout: float | None = None) -> QuestsRef | None:
     """The configured ref for cwd's repo, read from the local config only: no network."""
-    key = repo_key(cwd)
+    key = repo_key(cwd, timeout)
     return None if key is None else _usable_ref(key, _load_config().get(key))
 
 

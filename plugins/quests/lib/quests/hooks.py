@@ -15,7 +15,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import asks, cues, encumbrance, locate, migrate, settings, store, sync, views
+from quests import asks, cues, encumbrance, landed, locate,migrate, settings, store, sync, views
 
 NO_QUESTS = 'Quests: none for this repo (say "set up quests" to create it).'
 CLAIM_LINE = "Take a quest before starting work; file side quests with `quest side`."
@@ -24,10 +24,24 @@ PARK_CONTEXT = ("Quests cue: the user is parking something. File it with "
 BTW_CONTEXT = "Quests cue: answer the btw first; if it turns into work, offer a ticket in one line."
 SESSION_NET_BUDGET = 5.0
 HOOK_LOCK_WAIT = 2.0
-# Lock wait + fetch + push floor must stay under the SessionStart hook's 15 s timeout.
+# SessionStart worst case against its 15 s timeout, e being the seconds spent before the sync (up to
+# SESSION_NET_BUDGET when the log has to be found first):
+#   e + lock wait 2 + fetch 4 + push window min(6, 13 - 2 - 4 - e), or 0 below HOOK_PUSH_FLOOR = at most 13
+# The fetch of the code repo runs inside that time (4 + 0.5 s from the same start). Comparing the commits
+# adds landed.GIT_BUDGET (1 s) and one landed.STATE_LOCK_WAIT (0.5 s): 14.5 in all.
 HOOK_SYNC_TIMEOUT = 4.0
 HOOK_PUSH_MIN = 6.0
+HOOK_SYNC_END = 13.0
+# A push cut off sooner than this is likely to be killed midway; the next quest command sends it instead.
+HOOK_PUSH_FLOOR = 3.0
+# Each local git call of a 5 s hook that finds the repo; reading and comparing share landed.GIT_BUDGET.
+HOOK_GIT_TIMEOUT = 0.5
 MAX_LINES = 25
+DO_NOT_REPEAT = "Do not repeat your previous answer to the user."
+# Tasks that keep a session's work going after its turn ends, until they reach one of these statuses. The hooks
+# reference does not list the statuses, so an unknown one counts as still going.
+_WORKERS = ("subagent", "workflow", "teammate")
+_FINISHED = ("completed", "failed", "stopped", "killed", "cancelled")
 _STICKY_KEYS = ("transcript_path", "exempt", "gate")
 _QUESTION_RE = re.compile(r"^QUESTION:[ \t]*(\S.*)$", re.MULTILINE)
 _GIT_LOCK_MARKERS = (".lock': File exists", "Another git process seems to be running")
@@ -105,11 +119,19 @@ def _write_env_file(session: str, cwd: Path) -> bool:
     return True
 
 
-def _summary_text(ref, session: str, push: bool = True) -> str:
+def push_window(used: float) -> float:
+    """Seconds a push may take when the sync starts `used` seconds into the hook; 0 means do not push."""
+    left = min(HOOK_PUSH_MIN, HOOK_SYNC_END - HOOK_LOCK_WAIT - HOOK_SYNC_TIMEOUT - used)
+    return left if left >= HOOK_PUSH_FLOOR else 0.0
+
+
+def _summary_text(ref, session: str, push: bool = True, used: float = 0.0) -> str:
     res = None
     locked = False
+    window = push_window(used)
     try:
-        res = sync.sync(ref, timeout=HOOK_SYNC_TIMEOUT, lock_wait=HOOK_LOCK_WAIT, push_min=HOOK_PUSH_MIN, push=push)
+        res = sync.sync(ref, timeout=HOOK_SYNC_TIMEOUT, lock_wait=HOOK_LOCK_WAIT, push_min=window,
+                        push=push and window > 0)
     except sync.QuestsBusy:
         pass
     except RuntimeError as e:
@@ -134,7 +156,38 @@ def _summary_text(ref, session: str, push: bool = True) -> str:
     return text
 
 
+def _cli_line(session: str) -> str:
+    return f"Quests CLI: {plugin_root() / 'bin' / 'quest'}; session: {session}"
+
+
+def _ended(session: str) -> bool:
+    return read_heartbeat(session).get("state") == "ended"
+
+
+def _begin_landed(ref, session: str, cwd: Path) -> tuple[landed.Fetch | None, str | None]:
+    """Before the log sync: start fetching the default branch, and queue a first marker for the sync to push.
+    Returns the fetch and ensure_baseline's commit."""
+    fetch = baseline = None
+    try:
+        deadline = landed.budget()
+        tip = landed.default_tip(cwd, deadline)
+        if tip is not None:
+            fetch = landed.Fetch(cwd, tip)
+            baseline = landed.ensure_baseline(ref, session, tip, deadline)
+    except Exception:  # noqa: BLE001 hooks fail open on any error
+        _log_error("session-start landed baseline")
+    return fetch, baseline
+
+
+def _landed_lines(ref, session: str, cwd: Path, **check) -> list[str]:
+    """The landed commits session has to compare now, recorded as asked; [] when there is nothing to ask."""
+    due = landed.check(ref, cwd, session, _ended, landed.budget(), **check)
+    lines = landed.render(due, session) if due else []
+    return lines if due and landed.claim(ref, session, due, _ended) else []
+
+
 def session_start(data: dict) -> list[str]:
+    started = time.monotonic()
     session = data.get("session_id") or ""
     cwd = Path(data.get("cwd") or os.getcwd())
     try:
@@ -172,15 +225,27 @@ def session_start(data: dict) -> list[str]:
         return [note or NO_QUESTS]
     extra = [CLAIM_LINE]
     if not wrote_env or where() == "cloud":
-        extra.append(f"Quests CLI: {plugin_root() / 'bin' / 'quest'}; session: {session}")
+        extra.append(_cli_line(session))
+    compare = bool(session) and not encumbrance.is_print_mode(os.environ)
+    fetch, baseline = _begin_landed(ref, session, cwd) if compare else (None, None)
     try:
-        body = _summary_text(ref, session, push=not migrated).splitlines()
+        body = _summary_text(ref, session, push=not migrated, used=time.monotonic() - started).splitlines()
     except Exception:
         _log_error("session-start summary")
         body = [f"Quests: {ref.key} (unreadable; see hook-errors.log)"]
     if note:
         extra.insert(0, note)
-    return body[:MAX_LINES - len(extra)] + extra
+    commits: list[str] = []
+    try:
+        if fetch is not None:
+            fetch.finish()
+        if compare:
+            commits = _landed_lines(ref, session, cwd, trust_clean=False, baseline=baseline)
+        if commits and data.get("source") in ("resume", "compact"):
+            commits.append(DO_NOT_REPEAT)
+    except Exception:  # noqa: BLE001 hooks fail open on any error
+        _log_error("session-start landed")
+    return body[:MAX_LINES - len(extra)] + extra + commits
 
 
 def prompt(data: dict) -> dict | None:
@@ -220,10 +285,11 @@ def stop(data: dict) -> None:
     if not questions:
         return
     owned = []
-    # One read_local per log inside the 5 s Stop timeout; fine for a few logs, index the ask quest by session past ~20.
+    deadline = landed.budget()
+    # One read_local per log inside that budget; fine for a few logs, index the ask quest by session past ~20.
     for ref in locate.configured_refs():
         try:
-            qlog = sync.read_local(ref)
+            qlog = sync.read_local(ref, landed.left(deadline))
         except Exception:  # one unreadable log must not hide a question owed on another
             _log_error(f"stop ask: reading {ref.key}")
             continue
@@ -235,6 +301,31 @@ def stop(data: dict) -> None:
     ref, t = owned[0]
     sync.spool_append(ref, asks.ask_ops(t, asker=t.id, consent="unknown", question=questions[-1].strip(),
                                         at=store.now_iso(), session=session))
+
+
+def _work_goes_on(data: dict) -> bool:
+    tasks = data.get("background_tasks")
+    return isinstance(tasks, list) and any(
+        isinstance(t, dict) and t.get("type") in _WORKERS and t.get("status") not in _FINISHED for t in tasks)
+
+
+def stop_check(data: dict) -> dict | None:
+    """What the session has to do about its quests before it stops, as hook JSON; None to let it stop.
+
+    A skipped check leaves no trace, so the next turn's end asks. What is asked is recorded before it
+    is returned: an ask that cannot be recorded is not made, so it cannot loop.
+    """
+    session = data.get("session_id") or ""
+    if (not session or data.get("stop_hook_active") is True or encumbrance.is_print_mode(os.environ)
+            or _work_goes_on(data)):
+        return None
+    cwd = Path(data.get("cwd") or os.getcwd())
+    ref = locate.cached_ref(cwd, HOOK_GIT_TIMEOUT)
+    lines = _landed_lines(ref, session, cwd) if ref is not None else []
+    if not lines:
+        return None
+    lines += [DO_NOT_REPEAT, _cli_line(session)]
+    return {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "\n".join(lines)}}
 
 
 def _log_error(event: str) -> None:
@@ -271,6 +362,9 @@ def main(argv: list[str]) -> int:
                     stop(data)
                 except Exception:  # noqa: BLE001 hooks fail open on any error
                     _log_error("stop ask")
+                out = stop_check(data)
+                if out is not None:
+                    print(json.dumps(out))
     except Exception:
         _log_error(event)
     return 0

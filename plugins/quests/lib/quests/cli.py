@@ -7,10 +7,12 @@ import json
 import os
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from quests import asks, checks, encumbrance, inbox, locate, migrate, ops, render_html, setup, store, sync, views
+from quests import (asks, checks, encumbrance, inbox, landed, locate, migrate, ops, render_html, setup, store, sync,
+                    views)
 from quests.locate import QuestsRef
 
 NO_QUESTS = "No quest log for this repo. Run: quest init --mode same|external [--url URL]"
@@ -134,6 +136,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--ask-at", metavar="ASK",
                    help="the open ask to answer: its id, the `at` value from `quest inbox` "
                         "(default: the one ask open in your local view; refused when that view shows none)")
+    sub.add_parser("landed", parents=[c]).add_argument("commit")
     s = sub.add_parser("inbox", parents=[c])
     s.add_argument("--sync", action="store_true", dest="sync_first")
     e = sub.add_parser("encumbrance", parents=[c]).add_subparsers(dest="enc_cmd", required=True, parser_class=_Parser)
@@ -211,15 +214,22 @@ class _Ctx:
         return next((str(w) for w in self.warnings if isinstance(w, ops.Rejected) and w.op == op), None)
 
     def submit_built(self, build, skip=None):
+        """submit_log for a command on one quest: build gets that quest."""
+        def on_quest(qlog):
+            _need_quest(qlog, self.args.id)
+            return build(qlog.tickets[self.args.id])
+
+        return self.submit_log(on_quest, skip)
+
+    def submit_log(self, build, skip=None):
         """Run build(quest log) under the log lock on the freshest state; returns (info, fetched, sent).
         The warnings matched by skip are the caller's to report."""
         def decide(qlog, fetched):
             if qlog is None:
                 raise _Fail("quest log not fetched yet (remote unreachable); try again when online")
             _refuse_too_new(qlog.meta)
-            _need_quest(qlog, self.args.id)
             try:
-                return build(qlog.tickets[self.args.id])
+                return build(qlog)
             except ValueError as e:
                 raise _Usage(str(e)) from e
 
@@ -808,7 +818,44 @@ def _cmd_main(ctx: _Ctx) -> int:
     return code
 
 
+def _cmd_landed(ctx: _Ctx) -> int:
+    """Record that the commits up to the named one have been compared with the quests."""
+    if locate.repo_key(ctx.cwd) != ctx.ref.key:
+        raise _Fail(f"{ctx.cwd} is not a checkout of {ctx.ref.key}; run `quest landed` from one")
+    deadline = time.monotonic() + 5
+    tip = landed.default_tip(ctx.cwd, deadline)
+    if tip is None:
+        raise _Fail("the remote default branch is not known here; run `git fetch origin` first")
+    commit = landed.resolve(ctx.cwd, ctx.args.commit, deadline)
+    if commit is None:
+        raise _Fail(f"no such commit here: {ctx.args.commit}; run `git fetch origin` if it just landed")
+    if landed.merge_base(ctx.cwd, commit.sha, tip.commit.sha, deadline) != commit.sha:
+        raise _Fail(f"{commit.sha[:9]} is not on origin/{tip.branch} as last fetched; "
+                    "run `git fetch origin` if it just landed")
+
+    def build(qlog):
+        marker = store.landed_marker(qlog.meta)
+        if marker and landed.covers(ctx.cwd, marker, commit, time.monotonic() + 5):
+            return [], marker
+        return [ctx.op("landed", commit=commit.sha, commit_at=commit.at,
+                       prev=marker["commit"] if marker else None)], marker
+
+    before, _, sent = ctx.submit_log(build)
+    if not sent:
+        ctx.emit({"commit": commit.sha, "marker": before["commit"], "moved": False, "synced": ctx.synced},
+                 f"Already compared up to {before['commit'][:9]}; nothing changed")
+        return 0
+    now = store.landed_marker(ctx.load_local().meta)
+    if now is None or now["commit"] != commit.sha:
+        raise _Fail("another session moved the landed marker at the same time; run the command again")
+    ctx.emit({"commit": commit.sha, "marker": commit.sha, "moved": True, "synced": ctx.synced},
+             f"Compared up to {commit.sha[:9]} on origin/{tip.branch}")
+    ctx.tail()
+    return 0
+
+
 _COMMANDS = {
+    "landed": _cmd_landed,
     "log": _cmd_log, "html": _cmd_html, "show": _cmd_show, "next": _cmd_next, "sync": _cmd_sync,
     "add": _cmd_add, "take": _cmd_take, "note": _cmd_note, "main": _cmd_main, "move": _cmd_move, "retitle": _cmd_retitle, "side": _cmd_side, "done": _cmd_done,
     "ask": _cmd_ask, "answer": _cmd_answer, "check": _cmd_check,

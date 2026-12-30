@@ -37,6 +37,7 @@ _REQUIRED = {
     "retitle_goal": ("id", "title"),
     "move_goal": ("id", "to"),
     "move_ticket": ("id", "to"),
+    "landed": ("commit", "commit_at", "prev"),
 }
 RANK_STEP = 1000
 # The first rank written needs log format 2; older clients would drop the key on rewrite.
@@ -444,7 +445,20 @@ def _move_ticket(root, qlog, op):
     return []
 
 
+def _landed(root, qlog, op):
+    """Move the landed marker from `prev` to `commit`. Any other current marker means another session
+    moved it first, or this is a replay: nothing changes and nobody needs to hear about it."""
+    new = {"commit": op["commit"], "at": op["commit_at"]}
+    if store.landed_marker({"landed": new}) is None:
+        return [f"landed: invalid commit {op['commit']!r}"]
+    cur = store.landed_marker(qlog.meta)
+    if (cur["commit"] if cur else None) == op["prev"]:
+        store.write_meta(root, {**qlog.meta, "landed": new})
+    return []
+
+
 _HANDLERS = {
+    "landed": _landed,
     "create_goal": _create_goal,
     "create_ticket": _create_ticket,
     "claim": _claim_handler,

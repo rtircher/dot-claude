@@ -124,3 +124,12 @@ Unverified: the `--resume` picker, Remote Control and the desktop app.
   tmux session name is visible. A tty-only gate would fail there.
 - **SessionEnd.** Fires after `kill-window` with the same `session_id` and
   `"reason":"other"`; `/exit` gives its own separate event.
+
+From the hooks reference, not observed:
+
+- **Stop `additionalContext`.** `hookSpecificOutput.additionalContext` on a Stop hook
+  is feedback, not an error: the conversation continues and Claude acts on the text.
+  The next Stop then carries `stop_hook_active: true`.
+- **Stop `background_tasks`.** Each entry has a `type` (`shell`, `subagent`, `monitor`,
+  `workflow`, `teammate`, ...) and a `status`. Only `running` appears in its example, so
+  the hooks treat every status but a known finished one as still going.

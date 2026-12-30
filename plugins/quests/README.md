@@ -55,6 +55,8 @@ The on-disk format inside the branch is unchanged (including the `goal` frontmat
 
 Per-machine state (session heartbeats, checkouts, hook error log) is kept under `${QUESTS_STATE_DIR:-$HOME/.claude/state/quests}`. Nothing is written inside the plugin directory or the code repo's working tree.
 
+- `landed/<slug>.json`: which session was last asked to compare the landed commits, and the last tip with nothing left to compare. Deleting it only means a session can be asked again.
+
 ## CLI reference
 
 All commands accept `--json` and `--session <id>`. Every command except `init`, `migrate` and `inbox` also accepts `--repo <key>` (see below). Session id falls back to `$QUESTS_SESSION_ID`, then `$CLAUDE_CODE_SESSION_ID`. Other environment variables: `QUESTS_SESSION_LABEL`, `QUESTS_WHERE`, `CLAUDE_QUESTS_REPO`, `QUESTS_STATE_DIR`.
@@ -83,6 +85,7 @@ All commands accept `--json` and `--session <id>`. Every command except `init`, 
 | `quest ask <id> <question> (--consent\|--info) [--from WHO]` | Block a quest on a question (see Asks and the inbox) |
 | `quest answer <id> <answer> [--by WHO] [--ask-at ASK]` | Answer an open ask; the quest unblocks when none is left |
 | `quest inbox [--sync]` | Open asks, quests to check, blocked quests and stale claims across every configured log |
+| `quest landed <commit>` | Record that the commits up to this one have been compared with the quests (see Keeping quests current) |
 | `quest sync` | Fetch and push now |
 | `quest html [--out PATH]` | Write the whole log as one HTML page |
 
@@ -101,6 +104,23 @@ A quest is "to check" when its work has landed and only your confirmation is lef
 - Older plugin versions show a blocked quest with the `[check]` note and can still take or close it. The log format does not change. A close made by an older version adds no `[check-closed]` note, so a newer one shows the quest as to check again if it goes back to `blocked` without passing through a newer `done`, `status` or `take`.
 
 A free `quest note` starting with `[check]` or `[check-closed]` is stored with a `note: ` prefix.
+
+## Keeping quests current
+
+Hooks point Claude at quests that may be out of date. They never change a quest's status: Claude judges, and you confirm. They do nothing in a repo without a quest log, and never prompt in print mode (`claude -p`).
+
+### Landed commits
+
+The log's `board.json` holds a marker, `"landed": {"commit", "at"}`: every commit up to it has been compared with the quests. At session start and at the end of a turn, a session is shown the commits that reached the remote default branch after the marker (the newest 20, without merge commits) and the open quests. It updates the quests they affect and runs `quest landed <commit>`, which moves the marker for every machine.
+
+- The default branch is what `origin/HEAD` points to, else `origin/main`, else `origin/master`. With none of them, nothing happens.
+- Session start fetches that branch in the background for up to 4 seconds, next to the log sync. The end of a turn uses what is already fetched.
+- A log without a marker gets one at the current tip, silently: older commits are not raised, the ones this first fetch brings in included. With no open quest, the marker moves on silently too.
+- When the marker is not in the branch's history (rewritten history, shallow clone), the commits dated after it are shown instead.
+- One session per machine is asked at a time. Others stay silent for 30 minutes after it was asked, or until it ends. No session is asked twice about the same tip. Commits nobody dealt with come up again in a later session.
+- The end of turn check waits while a subagent, workflow or teammate is still running.
+
+`quest landed` runs from a checkout of the repo (with `--repo` too) and takes any name git understands. The commit must be on the remote default branch as last fetched, else it exits 1. A marker that is already at or past the commit stays put (`moved: false` in `--json`), and so does a newer marker this clone has not fetched yet.
 
 ## Asks and the inbox
 
@@ -150,8 +170,7 @@ Asks sort consent first, oldest first; skipped answers follow, then quests to ch
 
 ### Hook spool
 
-Hooks never take the per-log lock, write the journal or touch the network. A hook that records ops appends them to `journal/<slug>.hooks.jsonl` in the state directory; the next `quest` command that syncs moves them into the journal, and reads see them applied on top of the fetched log. Only `ask`, `create_ticket` and `note` ops are spooled. A spooled op (an ask, or a quest filed by Encumbrance) reaches other machines only after a quest command syncs on this machine (the hooks do not sync).
-
+Apart from session start, which fetches the code repo and syncs the log under the per-log lock, hooks never take that lock, write the journal or touch the network. A hook that records ops appends them to `journal/<slug>.hooks.jsonl` in the state directory; the next `quest` command that syncs moves them into the journal, and reads see them applied on top of the fetched log. Only `ask`, `create_ticket`, `note` and `landed` ops are spooled. A spooled op (an ask, a quest filed by Encumbrance, or a landed marker) reaches other machines only after a quest command or a session start syncs on this machine.
 ### Stop hook (opt-in)
 
 Off by default. With `{"asks": {"stop_hook": true}}` in `settings.json` under the state directory, a session that ends with a line starting `QUESTION: <text>` in its last message files that text as an ask (`consent=unknown`, `from=<quest id>`) on the one quest it has in progress, through the spool. It does nothing when the session owns zero or several in-progress quests (a quest already waiting on an ask is blocked, so it does not count). The hook fails open and logs errors to `hook-errors.log`.

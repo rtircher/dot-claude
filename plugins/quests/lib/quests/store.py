@@ -103,6 +103,24 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime(TS_FMT)
 
 
+_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def landed_marker(meta: dict) -> dict | None:
+    """The last commit compared with the quests, `{"commit", "at"}`; None when absent or malformed.
+
+    The values come from a shared branch and end up in git arguments, so nothing else gets through.
+    """
+    m = meta.get("landed")
+    if not isinstance(m, dict) or not isinstance(m.get("commit"), str) or not isinstance(m.get("at"), str):
+        return None
+    try:
+        datetime.strptime(m["at"], TS_FMT)
+    except ValueError:
+        return None
+    return m if _SHA_RE.fullmatch(m["commit"]) else None
+
+
 _TICKET_ID_RE = re.compile(r"\bt-[a-z0-9]{5}\b")
 
 

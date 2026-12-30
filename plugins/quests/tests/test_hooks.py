@@ -182,14 +182,21 @@ class HooksTest(unittest.TestCase):
         seen = {}
 
         def capture(ref, timeout=5, lock_wait=None, push_min=hooks.sync.PUSH_MIN, push=True):
-            seen.update(timeout=timeout, lock_wait=lock_wait, push_min=push_min)
+            seen.update(timeout=timeout, lock_wait=lock_wait, push_min=push_min, push=push)
             return hooks.sync.SyncResult(False, [])
 
-        with mock.patch.object(hooks.sync, "sync", capture):
-            hooks._summary_text(locate.resolve(self.repo), "s1")
-        # fetch may use the whole timeout, then the push gets its floor; the 3 s slack covers
-        # python startup, the heartbeat, local git in the checkout and rendering the summary
-        self.assertLessEqual(seen["lock_wait"] + seen["timeout"] + seen["push_min"], limit - 3)
+        landed = hooks.landed
+        for used, pushes in ((0.0, True), (3.0, True), (hooks.SESSION_NET_BUDGET, False)):
+            with self.subTest(used=used), mock.patch.object(hooks.sync, "sync", capture):
+                hooks._summary_text(locate.resolve(self.repo), "s1", used=used)
+                self.assertEqual(seen["push"], pushes)
+                # fetch may use the whole timeout, then the push gets its floor; the slack left by the limit
+                # covers python startup, the heartbeat, local git in the checkout and rendering the summary
+                synced = seen["lock_wait"] + seen["timeout"] + (seen["push_min"] if pushes else 0)
+                self.assertLessEqual(used + synced, limit - 2)
+                fetched = landed.FETCH_BUDGET + landed.TERM_GRACE
+                compared = landed.GIT_BUDGET + landed.STATE_LOCK_WAIT
+                self.assertLess(used + max(synced, fetched) + compared, limit)
 
     def test_session_start_writes_env_file(self):
         self.init_quests()
@@ -618,10 +625,10 @@ class HooksTest(unittest.TestCase):
         broken = locate.QuestsRef("example/broken", "same", "file:///nowhere", "quests")
         real = sync.read_local
 
-        def read(ref):
+        def read(ref, *args):
             if ref.key == broken.key:
                 raise ValueError("bad ticket")
-            return real(ref)
+            return real(ref, *args)
 
         data = {"session_id": "s1", "last_assistant_message": "QUESTION: Push the branch?"}
         with mock.patch.object(locate, "configured_refs", return_value=[unfetched, broken, good]), \

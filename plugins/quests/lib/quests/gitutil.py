@@ -15,12 +15,13 @@ def git_env() -> dict:
     return env
 
 
-def run_git(args: list[str], cwd: Path | None, timeout: float | None = None) -> subprocess.CompletedProcess:
-    """Run git; never raises on a non-zero exit. A timeout raises TimeoutExpired."""
+def run_git(args: list[str], cwd: Path | None, timeout: float | None = None,
+            env: dict | None = None) -> subprocess.CompletedProcess:
+    """Run git, with env added to git_env(); never raises on a non-zero exit. A timeout raises TimeoutExpired."""
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd) if cwd is not None else None,
-        env=git_env(),
+        env={**git_env(), **(env or {})},
         capture_output=True,
         text=True,
         encoding="utf-8",

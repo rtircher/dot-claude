@@ -57,8 +57,12 @@ def save_settings(s: Settings) -> None:
     settings.save(data)
 
 
+def is_print_mode(env: Mapping[str, str]) -> bool:
+    return env.get("CLAUDE_CODE_ENTRYPOINT") in PRINT_ENTRYPOINTS
+
+
 def is_exempt(env: Mapping[str, str]) -> bool:
-    return env.get("WIP_EXEMPT") == "1" or env.get("CLAUDE_CODE_ENTRYPOINT") in PRINT_ENTRYPOINTS
+    return env.get("WIP_EXEMPT") == "1" or is_print_mode(env)
 
 
 def _fresh(hb: dict, now: datetime) -> bool:

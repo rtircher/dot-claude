@@ -27,8 +27,8 @@ STALE_INDEX_LOCK = 60.0
 _NO_HOOKS = ["-c", "core.hooksPath=/dev/null"]
 _FALLBACK_IDENTITY = ["-c", "user.name=quests", "-c", "user.email=quests@users.noreply.invalid"]
 # Hooks spool these without the log lock. A replayed ask is skipped, a replayed create_ticket is a no-op,
-# and a replayed note repeats one line at worst.
-SPOOLABLE = ("ask", "create_ticket", "note")
+# a replayed note repeats one line at worst, and a landed op applies only on the marker it was made from.
+SPOOLABLE = ("ask", "create_ticket", "note", "landed")
 _REJECTED = ("rejected", "non-fast-forward", "fetch first")
 
 
@@ -302,8 +302,9 @@ def last_sync(ref: QuestsRef) -> datetime | None:
     return datetime.fromtimestamp(mtime, timezone.utc)
 
 
-def read_local(ref: QuestsRef) -> store.QuestLog | None:
-    """The fetched remote tip with the journal and spool replayed; never reads the checkout's working tree."""
+def read_local(ref: QuestsRef, timeout: float | None = None) -> store.QuestLog | None:
+    """The fetched remote tip with the journal and spool replayed; never reads the checkout's working tree.
+    Raises TimeoutExpired when git takes longer than timeout."""
     cwd = checkout_dir(ref)
     branch = f"refs/remotes/origin/{ref.branch}"
     if not (cwd / ".git").exists():
@@ -313,7 +314,7 @@ def read_local(ref: QuestsRef) -> store.QuestLog | None:
     journaled = _read_journal(ref)[0]
     with tempfile.TemporaryDirectory() as tmp:
         tar = Path(tmp) / "tip.tar"
-        if run_git(["archive", "--format=tar", "-o", str(tar), branch], cwd).returncode != 0:
+        if run_git(["archive", "--format=tar", "-o", str(tar), branch], cwd, timeout).returncode != 0:
             return None
         root = Path(tmp) / "tree"
         root.mkdir()
