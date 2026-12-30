@@ -73,9 +73,7 @@
  *                                    // Claude-only); a machine with none configured
  *                                    // stays quiet. Pass true when the user explicitly
  *                                    // asked for an external review (fires even with
- *                                    // none configured); false to suppress it for a
- *                                    // round where external absence is the documented
- *                                    // degradation (gated-review rounds 2+, stale digest).
+ *                                    // none configured); false suppresses the warning.
  *                                    // Advisory only: the workflow never blocks on it.
  *   tiers?: {                        // optional override of one DEFAULT_TIERS key;
  *     [key: string]: {               // normally omitted. Any alias other than 'fable', 'opus', or 'sonnet' throws.
@@ -316,14 +314,14 @@ function panelFor(art) {
 // description would tell it what the change is meant to do, and the spec says that.
 function specLensPrompt(lens, art) {
   const scope = scopeText(art)
-  return `${scope ? `${scope}\n\n` : ''}Review the diff ${art.diffRange || 'of the current branch'} against the spec or plan at ${art.specPath} through ONE lens only: ${lens.key} (${lens.brief}). Read the spec or plan first; if it is unreadable, return one blocker finding saying so (a conformance review without the spec is not a pass). Do not read PR or commit bodies (no gh pr view, no git log message bodies). Under extra behaviour, never ask to remove validation, error handling, security checks, or tests: those are safety floor, and at most you may note the spec does not mention them. Then run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` to see the changes, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context. Report only findings that fall under this lens. End with a single verdict (ship / don't-ship) and one sentence why. Return everything via the structured output tool.`
+  return `${scope ? `${scope}\n\n` : ''}Review the diff ${art.diffRange || 'of the current branch'} against the spec or plan at ${art.specPath} through ONE lens only: ${lens.key} (${lens.brief}). Read the spec or plan first; if it is unreadable, return one blocker finding saying so (a conformance review without the spec is not a pass). Do not read PR or commit bodies (no gh pr view, no git log message bodies). Under extra behaviour, never ask to remove validation, error handling, security checks, or tests: those are safety floor, and at most you may note the spec does not mention them. Then run \`${gitPrefix(art)} diff ${quoteRange(art.diffRange || '')}\` to see the changes, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context. Report only findings that fall under this lens. End with a single verdict (ship / don't-ship) and one sentence why. Return everything via the structured output tool.`
 }
 
 function lensPrompt(lens, art) {
   if (lens.key === SPEC_LENS.key) return specLensPrompt(lens, art)
   const open =
     art.artifactType === 'diff'
-      ? `Review the diff ${art.diffRange || 'of the current branch'} through ONE lens only: ${lens.key} (${lens.brief}). Run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` to see the changes first, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context.`
+      ? `Review the diff ${art.diffRange || 'of the current branch'} through ONE lens only: ${lens.key} (${lens.brief}). Run \`${gitPrefix(art)} diff ${quoteRange(art.diffRange || '')}\` to see the changes first, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context.`
       : `Review the ${art.artifactType} at ${art.artifactPath} through ONE lens only: ${lens.key} (${lens.brief}). Read the file first.${art.repoDir ? ` The code it describes is under ${art.repoDir}.` : ''}`
   const preamble = adversarialPreamble(art)
   const specAt = art.specPath && art.artifactType === 'diff' ? ` The spec or plan is at ${art.specPath}.` : ''
@@ -338,10 +336,10 @@ function prosePrompt(art) {
   // `git log` reads A...B as the symmetric difference, which would also take in
   // commits that landed on the base after the branch point: log the two-dot form.
   // With no range there is nothing to scope the log to, so skip it.
-  const log = range ? ` and \`${gitPrefix(art)} log --format=%B ${range.replace('...', '..')}\` for the commit messages` : ''
+  const log = range ? ` and \`${gitPrefix(art)} log --format=%B ${quoteRange(range.replace('...', '..'))}\` for the commit messages` : ''
   const noPr = art.prDescription ? '' : ' No PR description was given: do not report its absence.'
   const preamble = adversarialPreamble(art)
-  return `${preamble ? `${preamble}\n\n` : ''}Review the prose of the diff ${art.diffRange || 'of the current branch'} through ONE lens only: ${PROSE_LENS.key} (${PROSE_LENS.brief}). Run \`${gitPrefix(art)} diff ${range}\` to see the changes${log}, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context.${noPr} Wording is this lens's subject, so a prose problem is not a style nit here. Findings are advisory: they carry no severity, and there is no verdict, so return findings only. Return everything via the structured output tool.`
+  return `${preamble ? `${preamble}\n\n` : ''}Review the prose of the diff ${art.diffRange || 'of the current branch'} through ONE lens only: ${PROSE_LENS.key} (${PROSE_LENS.brief}). Run \`${gitPrefix(art)} diff ${quoteRange(range)}\` to see the changes${log}, and read full files with absolute paths under ${art.repoDir || 'the repo'} when you need surrounding context.${noPr} Wording is this lens's subject, so a prose problem is not a style nit here. Findings are advisory: they carry no severity, and there is no verdict, so return findings only. Return everything via the structured output tool.`
 }
 
 // `git -C <repoDir>` so reviewers target the artifact's repo even when the
@@ -450,9 +448,21 @@ const COURIER_BASH_TIMEOUT = 'Run it with the Bash tool timeout set to 600000 ms
 // or short handles, so anything else is refused rather than escaped.
 const REVIEWER_NAME = /^[\w.:@+\/-]+$/
 
-// focusFile/outOfScopeFile/prDescriptionFile reach a shell command inside double quotes too;
-// refuse anything that could break out of the quoting rather than escape it.
-const UNSAFE_SHELL_PATH = /["$`\n]/
+// Paths go inside double quotes, so refuse what breaks out of them. Range tokens
+// are single-quoted, so refuse that quote and option-like revisions too.
+// Workflows cannot import, so gated-review.js carries a copy.
+function checkShellArg(key, value) {
+  let safe = typeof value === 'string' && !/["$`\\\n]/.test(value)
+  if (safe && key === 'diffRange') {
+    const tokens = value.split(/\s+/)
+    const end = tokens.indexOf('--')
+    safe = !value.includes("'") && !tokens.slice(0, end < 0 ? undefined : end).some((t) => t.startsWith('-'))
+  }
+  if (!safe) throw new Error(`args.${key} is unsafe in a shell command (", $, backtick, backslash, newline; in a range also ' or an option before --)`)
+}
+
+// Unquoted, a shell would expand or comment out parts of a range.
+const quoteRange = (range) => range.split(/\s+/).filter(Boolean).map((t) => `'${t}'`).join(' ')
 
 // name = null runs every configured reviewer in one courier.
 function externalCourier(art, name) {
@@ -460,7 +470,7 @@ function externalCourier(art, name) {
   const target = diff
     ? `${art.diffRange} @ ${art.pinnedSha || 'HEAD'}`
     : `${art.artifactPath} @ ${art.artifactType}`
-  const feed = diff ? `${gitPrefix(art)} diff ${art.diffRange}` : `cat "${art.artifactPath}"`
+  const feed = diff ? `${gitPrefix(art)} diff ${quoteRange(art.diffRange)}` : `cat "${art.artifactPath}"`
   // --cwd/--range (diff, <ref>...HEAD only) and --artifact (spec/plan) serve
   // codex entries, which read the target themselves rather than stdin.
   const codexArgs = diff
@@ -716,7 +726,7 @@ function needsVerification(f) {
 function verifyPrompt(batch, art) {
   const inspect =
     art.artifactType === 'diff'
-      ? `Inspect the code in ${art.repoDir || 'the repo'}: run \`${gitPrefix(art)} diff ${art.diffRange || ''}\` and read full files for surrounding context.${art.specPath ? ` Read the spec or plan at ${art.specPath} for any finding about what the change should do.` : ''}`
+      ? `Inspect the code in ${art.repoDir || 'the repo'}: run \`${gitPrefix(art)} diff ${quoteRange(art.diffRange || '')}\` and read full files for surrounding context.${art.specPath ? ` Read the spec or plan at ${art.specPath} for any finding about what the change should do.` : ''}`
       : `Read the ${art.artifactType} at ${art.artifactPath}.`
   const items = batch
     .map(({ f, index }) => `Finding ${index} [${f.severity}]:\nObjection: ${f.objection}\nLocation: ${f.location}`)
@@ -783,10 +793,11 @@ if (art.specPath) {
   if (art.artifactType !== 'diff') throw new Error(`args.specPath is only for artifactType "diff" (got "${art.artifactType}"): a spec or plan under review is artifactPath`)
   if (typeof art.specPath !== 'string' || !art.specPath.startsWith('/')) throw new Error('args.specPath must be an absolute path')
 }
-for (const key of ['artifactPath', 'focusFile', 'outOfScopeFile', 'prDescriptionFile']) {
-  if (art[key] && UNSAFE_SHELL_PATH.test(art[key])) {
-    throw new Error(`args.${key} contains a character that could break out of the courier's shell quoting (", $, backtick, or newline)`)
-  }
+for (const key of ['artifactPath', 'focusFile', 'outOfScopeFile', 'prDescriptionFile', 'skillScriptsDir', 'repoDir', 'diffRange']) {
+  if (art[key]) checkShellArg(key, art[key])
+}
+if (art.pinnedSha && !(typeof art.pinnedSha === 'string' && /^[0-9a-f]{7,64}$/i.test(art.pinnedSha))) {
+  throw new Error('args.pinnedSha must be 7 to 64 hex characters')
 }
 // A *File arg with no matching text arg would leave lenses (which read the
 // text arg) and externals (which read the file) seeing different scope.
@@ -993,9 +1004,7 @@ return {
     // (config drops included), so a configured panel never silently degrades
     // to Claude-only while a machine with none stays quiet.
     // requireExternal:true fires it even when none are configured (the user
-    // explicitly asked for an external vote); false suppresses it for rounds
-    // where external absence is the documented degradation (gated-review
-    // forwards false on rounds 2+, where the pinned digest is stale by design).
+    // explicitly asked for an external vote).
     shortfall: art.requireExternal === false
       ? false
       : externalRequested && realExternalVotes.length === 0 && (art.requireExternal === true || externalConfigured),

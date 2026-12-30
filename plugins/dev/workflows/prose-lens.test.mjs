@@ -148,7 +148,7 @@ test('diff: the prose agent gets the range, the commit log, the preamble, no sev
     { 'lens:prose': { findings: [] } },
   )
   const prose = dispatched.find((d) => d.opts.label === 'lens:prose')
-  assert.ok(prose.prompt.includes('git -C "/tmp/x" diff main...HEAD'))
+  assert.ok(prose.prompt.includes(`git -C "/tmp/x" diff 'main...HEAD'`))
   assert.ok(prose.prompt.includes('In scope: auth paths.'))
   assert.ok(prose.prompt.includes('Adds the retry wrapper.'))
   assert.ok(!prose.prompt.includes('No PR description was given'))
@@ -174,8 +174,8 @@ for (const [range, logRange] of [
   test(`diff ${range}: the diff keeps the range, the commit log reads ${logRange}`, async () => {
     const { dispatched } = await review({ ...diffArgs, diffRange: range }, { 'lens:prose': { findings: [] } })
     const { prompt } = dispatched.find((d) => d.opts.label === 'lens:prose')
-    assert.ok(prompt.includes(`git -C "/tmp/x" diff ${range}\``))
-    assert.ok(prompt.includes(`git -C "/tmp/x" log --format=%B ${logRange}\``))
+    assert.ok(prompt.includes(`git -C "/tmp/x" diff '${range}'\``))
+    assert.ok(prompt.includes(`git -C "/tmp/x" log --format=%B '${logRange}'\``))
   })
 }
 

@@ -36,10 +36,6 @@ test('the external courier hands a spec or plan to codex via --artifact, never a
   assert.match(b, /--range "\$\{art\.diffRange\}"`\s*: ` --artifact/)
 })
 
-test('artifactPath is refused when it could break the courier shell quoting', () => {
-  assert.match(src, /for \(const key of \['artifactPath', 'focusFile'/)
-})
-
 test('the courier forwards repoDir as --cwd for a non-diff artifact', () => {
   assert.match(body('externalCourier'), /--cwd "\$\{art\.repoDir\}"/)
 })
@@ -73,7 +69,7 @@ test('the PR description reaches the lenses and couriers, never the skeptics', (
   assert.doesNotMatch(body('verifyPrompt'), /prDescription/)
 })
 
-test('prDescriptionFile without prDescription is rejected, and its path is shell-checked', () => {
-  assert.match(src, /art\.prDescriptionFile && !art\.prDescription/)
-  assert.match(src, /\['artifactPath', 'focusFile', 'outOfScopeFile', 'prDescriptionFile'\]/)
+test('prDescriptionFile without prDescription is rejected', async () => {
+  const run = new (async () => {}).constructor('args', src.replace('export const meta', 'const meta'))
+  await assert.rejects(run({ artifactType: 'spec', artifactPath: '/tmp/s', prDescriptionFile: '/tmp/p' }), /prDescription is empty/)
 })

@@ -43,7 +43,7 @@ test('the spec lens reads the spec and the diff, never the PR description; other
   const { byLabel } = await review({ ...diffArgs, specPath: SPEC })
   const p = byLabel['lens:spec-conformance'].prompt
   assert.ok(p.includes(SPEC))
-  assert.match(p, /diff main\.\.\.HEAD/)
+  assert.match(p, /diff 'main\.\.\.HEAD'/)
   assert.doesNotMatch(p, /PR-BODY-MARKER|PR DESCRIPTION/)
   for (const k of BASE) assert.ok(byLabel[`lens:${k}`].prompt.includes('PR-BODY-MARKER'), k)
 })

@@ -8,7 +8,8 @@
  *
  * Returns one of:
  *   { clean: true,  rounds, history, simplicity, review }                  // converged
- *   { clean: false, needsHuman: true, rounds, history, contested, simplicity, review }  // hit the cap
+ *   { clean: false, needsHuman: true, rounds, history, contested, simplicity, review }  // hit the cap, or
+ *     // the spec lens never ran, or a fix left the artifact empty
  *
  * `simplicity` holds the findings only the simplicity-yagni lens raised. They
  * never enter the fix set and never keep the gate open (the skill's "Simplify
@@ -22,30 +23,25 @@
  * args: same shape as review-workflow (tiers included, forwarded to each
  * review round), plus:
  *   specPath?: string    // forwarded: adds the spec-conformance lens to a diff review
- *   maxRounds?: number   // default 3
+ *   maxRounds?: number   // positive integer, default 3; anything else throws
  *   fixConventions?: string  // optional repo conventions handed to the fix agent
  *   tiers?.fix: { model?, effort? }  // default sonnet at high effort; 'fable' for a fix pass over reasoning-heavy findings, 'opus' as the escalation between them
  *   modelMap?: { [alias]: alias }    // forwarded to each review round and applied to the fix tier
  *
  * NOTE: the fix step MUTATES the artifact (edits the doc, or code in repoDir). For
- * a diff whose range is two committed branches, the fix agent must commit for the
- * change to re-appear in that range; in autonomous-feature the coordinator owns
- * the worktree and verification around this. Do not run this on a tree you are not
+ * a diff over a `..` range or two revisions, the fix agent is told to commit so the
+ * change appears in that range; in autonomous-feature the coordinator owns the
+ * worktree and verification around this. Do not run this on a tree you are not
  * prepared to have edited.
  *
  * COST NOTE: external reviewers (local endpoint model, Codex) are re-dispatched
  * on EVERY round, up to maxRounds (3x) per artifact. Intended: a review of the
  * pre-fix artifact says nothing about the post-fix one.
- * KNOWN LIMIT: args are forwarded unchanged each round, so the caller-pinned
- * expectedArtifactSha256 goes stale once a fix pass mutates the artifact;
- * rounds 2+ then drop external votes on digest mismatch, reported in
- * external.dropped, never silently substituted. Honest but degraded. Fresh
- * per-round digests need a caller-side loop; deliberately out of scope here.
- * LOUD FAILURE is a ROUND-1 contract: external.shortfall now fires by default
- * whenever zero external votes count, so external participation is asserted on
- * round 1 (fresh digest) without any caller flag. Rounds 2+ drop stale-digest
- * votes by design (the documented degradation above) and must never raise
- * external.shortfall, so this wrapper passes requireExternal:false there.
+ * DIGEST REFRESH: after each fix a shell agent hashes the revised artifact, so
+ * externals can still vote. A refresh that fails, or is not attempted (e.g. no
+ * digest, or a diff with no diffRange), waives the next round's external
+ * requirement. history[] shows each waived round (externalWaived) and its counted
+ * external votes (externalRan); only a failed attempt records pinReason.
  */
 export const meta = {
   name: 'gated-review',
@@ -68,7 +64,8 @@ if (typeof args === 'string') {
 } else {
   a = args || {}
 }
-const MAX_ROUNDS = a.maxRounds || 3
+const MAX_ROUNDS = a.maxRounds ?? 3
+if (!Number.isSafeInteger(MAX_ROUNDS) || MAX_ROUNDS < 1) throw Error('maxRounds must be a positive integer')
 
 function fixPrompt(art, blockers, round) {
   const target =
@@ -79,7 +76,15 @@ function fixPrompt(art, blockers, round) {
     .map((f, i) => `${i + 1}. [${f.severity}] ${f.objection}\n   Location: ${f.location}\n   Suggested fix: ${f.suggested_fix}`)
     .join('\n\n')
   const conventions = art.fixConventions ? `\n\nFollow these conventions: ${art.fixConventions}` : ''
-  return `Round ${round} fix pass. Address ONLY these surviving blocker/major findings in ${target}, making the smallest change that resolves each. Do not refactor beyond them and do not touch anything out of scope.${conventions}
+  // Only a '..' range or two revisions get the commit instruction: a bare revision
+  // diffs the working tree, where committing would change what it shows.
+  const tokens = (art.diffRange || '').split(/\s+/).filter(Boolean)
+  const end = tokens.indexOf('--')
+  const revs = tokens.slice(0, end < 0 ? undefined : end)
+  const commit = art.artifactType === 'diff' && (revs.length === 2 || revs.some((t) => t.includes('..')))
+    ? ` Commit your fix (do not push) so it appears in \`git diff ${quoteRange(art.diffRange)}\`.`
+    : ''
+  return `Round ${round} fix pass. Address ONLY these surviving blocker/major findings in ${target}, making the smallest change that resolves each. Do not refactor beyond them and do not touch anything out of scope.${commit}${conventions}
 
 ${items}
 
@@ -117,6 +122,49 @@ function fixable(f) {
   return other ? { ...f, objection: other.objection, location: other.location, suggested_fix: other.suggested_fix ?? f.suggested_fix } : f
 }
 
+// The review couriers put paths inside double quotes and single-quote range tokens.
+// Workflows cannot import, so this copies adversarial-review.js.
+function checkShellArg(key, value) {
+  let safe = typeof value === 'string' && !/["$`\\\n]/.test(value)
+  if (safe && key === 'diffRange') {
+    const tokens = value.split(/\s+/)
+    const end = tokens.indexOf('--')
+    safe = !value.includes("'") && !tokens.slice(0, end < 0 ? undefined : end).some((t) => t.startsWith('-'))
+  }
+  if (!safe) throw new Error(`args.${key} is unsafe in a shell command (", $, backtick, backslash, newline; in a range also ' or an option before --)`)
+}
+for (const key of ['artifactPath', 'skillScriptsDir', 'repoDir', 'diffRange']) {
+  if (a[key]) checkShellArg(key, a[key])
+}
+
+const PIN_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: { digest: { type: 'string' }, error: { type: 'string' } },
+}
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`
+const quoteRange = (range) => range.split(/\s+/).filter(Boolean).map(quote).join(' ')
+
+// Prints nothing unless every step succeeds, so a failed git never yields a digest.
+function pinCommand(art) {
+  const sha = 'h() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }'
+  if (art.artifactType !== 'diff') return `(${sha}; d=$(h < ${quote(art.artifactPath)}) && echo "digest=\${d%% *}")`
+  const git = art.repoDir ? `git -C ${quote(art.repoDir)}` : 'git'
+  return `(set -o pipefail; ${sha}; d=$(${git} diff ${quoteRange(art.diffRange)} | h) && echo "digest=\${d%% *}")`
+}
+
+// The digest of the fixed artifact, or a throw saying why there is none.
+async function refreshPin() {
+  const reply = await agent(
+    `Run exactly this one Bash command, with the Bash tool timeout set to 60000 ms, and copy digest from its output. If it fails or prints nothing, return only error with its stderr; never compute or guess a value.\n${pinCommand(a)}`,
+    { label: `pin:${round}`, phase: `Round ${round}`, model: 'sonnet', effort: 'low', schema: PIN_SCHEMA },
+  )
+  const { digest, error } = reply || {}
+  if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw Error(error || 'no valid digest in the pin reply')
+  return digest
+}
+
+let current = a
 const history = []
 let round = 0
 let review = null
@@ -128,9 +176,12 @@ while (true) {
   round += 1
   phase(`Round ${round}`)
   // Nested one level: gated-review is top-level, review-workflow is the child.
-  review = await workflow('dev:review-workflow', round === 1 ? a : { ...a, requireExternal: false })
+  review = await workflow('dev:review-workflow', current)
   history.push({
     round,
+    externalWaived: current.requireExternal === false,
+    externalRan: (review.external?.ran || []).length,
+    externalShortfall: Boolean(review.external?.shortfall),
     findings: review.findings.length,
     refuted: (review.refuted || []).length,
     hasBlockerOrMajor: review.hasBlockerOrMajor,
@@ -170,4 +221,25 @@ while (true) {
     model: fixModel,
     effort: fixTier.effort || 'high',
   })
+  // Externals run only with a scripts dir and a digest, and on a diff only with a range.
+  const canRefresh = a.externalReview !== false && review.external?.configured !== false &&
+    a.skillScriptsDir && a.expectedArtifactSha256 && (a.artifactType !== 'diff' || a.diffRange)
+  if (!canRefresh) {
+    current = { ...current, requireExternal: false }
+    continue
+  }
+  let digest
+  try {
+    digest = await refreshPin()
+  } catch (error) {
+    history[history.length - 1].pinReason = String(error?.message || error || 'pin refresh failed').slice(0, 200)
+    current = { ...current, requireExternal: false }
+    continue
+  }
+  if (digest === EMPTY_SHA256) {
+    log(`Round ${round}: the artifact is empty after the fix; escalating to human.`)
+    return { clean: false, needsHuman: true, rounds: round, history, contested: blockers, simplicity, review }
+  }
+  // No pinnedSha: the caller's names the pre-fix commit, and the target falls back to HEAD.
+  current = { ...a, expectedArtifactSha256: digest, pinnedSha: undefined }
 }

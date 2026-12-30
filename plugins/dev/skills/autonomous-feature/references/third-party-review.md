@@ -9,11 +9,12 @@ requests, and an autonomous-feature invocation is itself user-initiated, so it
 counts. A code diff (Phase 6) is the strongest case for a different model
 family.
 
-The `external-review` argument is therefore **force/confirm**, not an enable
-switch: `/dev:autonomous-feature external-review` (or `/dev:autonomous-feature pause
-external-review`) demands that external reviewers actually ran while the pinned
-digest was fresh. It is SATISFIED BY ROUND-1 external participation: round 1
-runs against the digest-fresh artifact, and once a fix pass mutates the
-artifact the once-pinned digest is stale by design, so rounds 2+ dropping
-external votes on digest mismatch is the documented degradation, reported but
-never pinged. A round-1 `external.shortfall` in a forced run IS ping-worthy.
+The `external-review` argument requires an external vote. Gated review tries to
+refresh the artifact digest after each fix, and only votes bound to a round's
+digest count. A refresh that failed or was not attempted (e.g. no digest, or a
+diff with no `diffRange`) waives the next round's requirement, so that round
+reports no `externalShortfall`. Waived rounds show in `history`
+(`externalWaived`, with `externalRan` counting the external votes); only a failed
+attempt records `pinReason`. Ping for a first-round
+`externalShortfall` in a forced run; report later shortfalls and waived rounds
+without pinging.

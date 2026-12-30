@@ -57,9 +57,9 @@ plan, etc.). Mid-phase, both modes behave identically.
 
 Adversarial-review phases inherit external-on by default from `dev:review-workflow`; the
 local endpoint reviewer and Codex run without a per-phase consent stop (an autonomous-feature
-invocation is itself user-initiated consent). The `external-review` argument is **force/confirm**,
-not an enable switch: it demands that external reviewers actually ran in round 1. A round-1
-`external.shortfall` in a forced run IS ping-worthy; later-round degradation is reported, never pinged.
+invocation is itself user-initiated consent). The `external-review` argument requires an external
+vote: with the argument given, ping for a first-round shortfall; report later shortfalls and waived
+rounds without pinging.
 Read `references/third-party-review.md` when the `external-review` argument is given or an
 external reviewer is in play.
 
