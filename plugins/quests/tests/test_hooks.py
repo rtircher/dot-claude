@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import os
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from quests import asks, encumbrance, hooks, locate, store, sync
+from quests import asks, cli, encumbrance, hooks, locate, store, sync
 
 from tests import gitfixture as gf
 
@@ -44,13 +45,11 @@ class HooksTest(unittest.TestCase):
         return p
 
     def init_quests(self):
-        e = dict(os.environ)
-        p = subprocess.run([str(QUEST_BIN), "init", "--mode", "same"], cwd=self.repo,
-                           capture_output=True, text=True, env=e)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        p = subprocess.run([str(QUEST_BIN), "add", "Set up backups", "--session", "x"], cwd=self.repo,
-                           capture_output=True, text=True, env=e)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for argv in (["init", "--mode", "same"], ["add", "Set up backups", "--session", "x"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = cli.main(argv, cwd=self.repo)
+            self.assertEqual(code, 0, out.getvalue())
 
     def heartbeat(self, sid):
         return json.loads((self.state / "sessions" / f"{sid}.json").read_text())

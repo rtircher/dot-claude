@@ -314,7 +314,8 @@ class CliTest(unittest.TestCase):
         self.assertIn("no longer to check", out)
         self.assertIn("in_progress", out)
         self.assertEqual(self.show(), before)
-        self.assertEqual(self.run_cli("check", self.tid, CONFIRM)[0], 0)
+        # The same text within the same second would count as a replay of the first check.
+        self.assertEqual(self.run_cli("check", self.tid, f"{CONFIRM} again")[0], 0)
         self.assertEqual(self.run_cli("done", self.tid, "--confirm")[0], 0)
         self.assertEqual(self.show()["status"], "done")
 
