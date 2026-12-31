@@ -183,6 +183,9 @@ Asks sort consent first, oldest first; skipped answers follow, then quests to ch
 ### Hook spool
 
 Apart from session start, which fetches the code repo and syncs the log under the per-log lock, hooks never take that lock, write the journal or touch the network. A hook that records ops appends them to `journal/<slug>.hooks.jsonl` in the state directory; the next `quest` command that syncs moves them into the journal, and reads see them applied on top of the fetched log. Only `ask`, `create_ticket`, `note` and `landed` ops are spooled. A spooled op (an ask, a quest filed by Encumbrance, or a landed marker) reaches other machines only after a quest command or a session start syncs on this machine.
+
+Sessions on different plugin versions share the journal. A sync that finds an op its version does not have pushes the others, keeps that one queued for a newer version, and warns `unknown op: <name>`. Versions without this rule drop such an op, so restart sessions opened before an update.
+
 ### Stop hook (opt-in)
 
 Off by default. With `{"asks": {"stop_hook": true}}` in `settings.json` under the state directory, a session that ends with a line starting `QUESTION: <text>` in its last message files that text as an ask (`consent=unknown`, `from=<quest id>`) on the one quest it has in progress, through the spool. It does nothing when the session owns zero or several in-progress quests (a quest already waiting on an ask is blocked, so it does not count). The hook fails open and logs errors to `hook-errors.log`.

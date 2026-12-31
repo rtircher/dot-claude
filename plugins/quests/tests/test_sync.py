@@ -105,6 +105,81 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(res.synced)
         self.assertTrue(any("unknown op" in w for w in res.warnings))
 
+    def test_an_op_from_a_newer_version_waits_until_it_is_understood(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        known = dict(ops._HANDLERS)
+        check = {"op": "check", "at": T, "session": "s1", "id": "t-1", "text": "Pull the plug"}
+        sync._append_journal(self.ref, [check])
+        with mock.patch.dict(ops._HANDLERS):
+            del ops._HANDLERS["check"]
+            for _ in range(2):
+                res = sync.sync(self.ref)
+                self.assertTrue(res.synced)
+                self.assertTrue(any("unknown op: check" in w for w in res.warnings))
+            self.assertTrue(sync.sync(self.ref, push=False).synced)
+            sync.spool_append(self.ref, [note_op("t-1", "spooled")])
+            shown = sync.sync(self.ref, push=False)
+            self.assertFalse(shown.synced)
+            self.assertEqual(len(shown.warnings), 1)
+            self.assertTrue(sync.submit(self.ref, note_op("t-1", "from the older version")).synced)
+            self.assertEqual([e.text for e in self.remote_tickets()[0]["t-1"].log],
+                             ["created", "spooled", "from the older version"])
+            self.assertEqual(sync._read_journal(self.ref)[0], [check])
+        self.assertEqual(ops._HANDLERS, known)
+        self.assertTrue(sync.sync(self.ref).synced)
+        self.assertEqual(self.remote_tickets()[0]["t-1"].status, "blocked")
+        self.assertEqual(sync._read_journal(self.ref)[0], [])
+
+    def test_a_journal_entry_that_names_no_op_is_dropped(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        sync._append_journal(self.ref, [{"at": T, "session": "s1"}])
+        self.assertTrue(sync.sync(self.ref).synced)
+        self.assertEqual(sync._read_journal(self.ref)[0], [])
+
+    def test_submit_built_pushes_when_one_fetch_uses_up_the_time_limit(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+        real = sync.run_git
+        fetches = []
+
+        def slow_fetch(args, cwd, timeout=None):
+            p = real(args, cwd, timeout)
+            if args[0] == "fetch":
+                fetches.append(1)
+                time.sleep(1.1)
+            return p
+
+        with mock.patch.object(sync, "run_git", slow_fetch):
+            res, _, fetched, sent = sync.submit_built(
+                self.ref, lambda qlog, _: ([note_op("t-1", "slow line")], None), timeout=1)
+        self.assertTrue(res.synced and res.fetched and fetched and sent)
+        self.assertEqual(len(fetches), 1)
+        self.assertIn("slow line", [e.text for e in self.remote_tickets()[0]["t-1"].log])
+
+    def test_a_first_submit_pushes_from_its_clone_without_another_fetch(self):
+        real = sync.run_git
+        network = []
+
+        def spy(args, cwd, timeout=None):
+            network.extend(a for a in args if a in ("clone", "fetch", "push"))
+            return real(args, cwd, timeout)
+
+        with mock.patch.object(sync, "run_git", spy):
+            self.assertTrue(sync.submit(self.ref, ticket_op("t-1")).synced)
+        self.assertEqual(network, ["clone", "push"])
+        self.assertIsNotNone(sync.last_sync(self.ref))
+
+    def test_submit_built_fetches_again_when_another_push_wins(self):
+        sync.submit(self.ref, ticket_op("t-1"))
+
+        def build(qlog, _):
+            with self.machine("m2"):
+                sync.submit(self.ref, note_op("t-1", "other machine", "s2"))
+            return [note_op("t-1", "this machine")], None
+
+        self.assertTrue(sync.submit_built(self.ref, build)[0].synced)
+        texts = [e.text for e in self.remote_tickets()[0]["t-1"].log]
+        self.assertEqual(texts, ["created", "other machine", "this machine"])
+
     def test_two_clones_concurrent_notes_both_survive(self):
         sync.submit(self.ref, ticket_op("t-1"))
         with self.machine("m1"):

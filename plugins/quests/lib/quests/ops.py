@@ -68,6 +68,12 @@ class AskRefusal(str):
     the confirmation of a check that is gone."""
 
 
+def from_newer_version(op: dict) -> bool:
+    """Whether op names an operation this version does not have."""
+    name = op.get("op")
+    return isinstance(name, str) and name not in _HANDLERS
+
+
 def apply_op(root: Path, op: dict) -> list[str]:
     res = _apply(Path(root), op)
     if str(op.get("op", "")).startswith("move_") or op.get("op") in ("set_status", "check"):
@@ -77,6 +83,8 @@ def apply_op(root: Path, op: dict) -> list[str]:
 
 def _apply(root: Path, op: dict) -> list[str]:
     name = op.get("op")
+    if from_newer_version(op):
+        return [f"unknown op: {name} (kept until the quests plugin here is updated)"]
     handler = _HANDLERS.get(name)
     if handler is None:
         return [f"unknown op: {name}"]
@@ -457,6 +465,8 @@ def _landed(root, qlog, op):
     return []
 
 
+# An older version keeps an op it lacks in the journal and pushes the later ones, so a handler added here
+# must tolerate replay after newer changes to the same quest.
 _HANDLERS = {
     "landed": _landed,
     "create_goal": _create_goal,

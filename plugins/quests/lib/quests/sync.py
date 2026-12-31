@@ -220,8 +220,9 @@ def _ensure_checkout(ref: QuestsRef, dl: _Deadline) -> tuple[Path, bool]:
     return cwd, True
 
 
-def _clear_journal(ref: QuestsRef) -> None:
-    _journal_path(ref).write_text("", encoding="utf-8")
+def _clear_journal(ref: QuestsRef, journal: list[dict]) -> None:
+    """Empty the journal once its ops are on the remote, keeping those only a newer version can apply."""
+    _rewrite_journal(ref, [op for op in journal if ops.from_newer_version(op)])
 
 
 def _rewrite_journal(ref: QuestsRef, journal: list[dict]) -> None:
@@ -342,21 +343,26 @@ def _read_spool_shared(ref: QuestsRef) -> str:
 
 
 def _sync(ref: QuestsRef, timeout: float, push_min: float, push: bool = True,
-          dl: _Deadline | None = None, own: tuple = ()) -> SyncResult:
+          dl: _Deadline | None = None, own: tuple = (), at_tip: bool = False) -> SyncResult:
+    """at_tip: the caller fetched under this same lock, so the first attempt builds on that fetch."""
     dl = dl or _Deadline(timeout)
     _drain_spool(ref)
     journal, jwarn = _read_journal(ref)
+    cloning = not (checkout_dir(ref) / ".git").exists()
     cwd, ok = _ensure_checkout(ref, dl)
     if not ok:
         return SyncResult(False, ["quests remote unreachable"])
+    at_tip = at_tip or cloning
     _drop_stale_index_lock(cwd)
     last_warnings: list[str] = []
     refused: list[ops.Rejected] = []  # refusals recorded by an earlier attempt still belong in the result
-    for _ in range(MAX_ATTEMPTS):
+    for attempt in range(MAX_ATTEMPTS):
         warnings = list(jwarn) + refused
-        fetched = dl.net(["fetch", "-q", "origin", f"+refs/heads/{ref.branch}:refs/remotes/origin/{ref.branch}"], cwd)
-        if fetched is None or fetched.returncode != 0:
-            return _offline(cwd, ref, journal, warnings, own)
+        if attempt or not at_tip:
+            fetched = dl.net(["fetch", "-q", "origin", f"+refs/heads/{ref.branch}:refs/remotes/origin/{ref.branch}"],
+                             cwd)
+            if fetched is None or fetched.returncode != 0:
+                return _offline(cwd, ref, journal, warnings, own)
         _synced_path(ref).parent.mkdir(parents=True, exist_ok=True)
         _synced_path(ref).touch()
         if not _reset_to_remote(cwd, ref.branch):
@@ -369,20 +375,20 @@ def _sync(ref: QuestsRef, timeout: float, push_min: float, push: bool = True,
             refused += fresh
             _rewrite_journal(ref, journal)
         last_warnings = warnings
-        if not journal:
-            return SyncResult(True, warnings, fetched=True)
+        if all(ops.from_newer_version(op) for op in journal):
+            return SyncResult(True, warnings, fetched=True)  # nothing this version can push
         if not push:
             # Read-only caller: show the pending ops, leave the push to the next normal sync.
             _reset_to_remote(cwd, ref.branch)
-            _commit_ops(cwd, journal, warnings, commit=False)
+            _commit_ops(cwd, journal, [], commit=False)  # the same warnings as above
             return SyncResult(False, warnings, fetched=True)
         if _at_remote_tip(cwd, ref.branch):
             # Every op is already on the remote, e.g. an earlier push landed but timed out.
-            _clear_journal(ref)
+            _clear_journal(ref, journal)
             return SyncResult(True, warnings, fetched=True)
         pushed = dl.net(["push", "-q", "origin", f"HEAD:refs/heads/{ref.branch}"], cwd, floor=push_min)
         if pushed is not None and pushed.returncode == 0:
-            _clear_journal(ref)
+            _clear_journal(ref, journal)
             return SyncResult(True, warnings, fetched=True)
         if pushed is None or not any(w in pushed.stderr for w in _REJECTED):
             return SyncResult(False, last_warnings + ["quests push failed; changes kept locally"], fetched=True)
@@ -441,7 +447,7 @@ def submit_built(ref: QuestsRef, build, timeout: float = 5, lock_wait: float | N
         if not items:
             return first, info, fetched, False
         _append_journal(ref, items)
-        last = _sync(ref, timeout, push_min, dl=dl, own=tuple(items))
+        last = _sync(ref, timeout, push_min, dl=dl, own=tuple(items), at_tip=fetched)
         last.warnings = [w for w in first.warnings if w not in last.warnings] + last.warnings
         return last, info, fetched, True
 
