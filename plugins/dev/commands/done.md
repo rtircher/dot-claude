@@ -40,12 +40,31 @@ the archive.
    or evidence), handed off (to which session or ticket), or open. Anything
    claimed done but never verified (a change not yet seen working, a test not
    run) counts as open.
-4. **Verdict. Archive only when sure.** A wrong archive costs more than a
+4. **Quests.** Skip this step when the quests plugin is not installed. Otherwise
+   load the `quests:log` skill for how to run the CLI and how to update a quest,
+   then, from each repo step 1 covered (skip one where `quest log` exits 2):
+   - Find the quests this session took, worked on or landed commits for, and
+     read each with `quest show <id> --json`. The CLI does not check who holds a
+     quest, so update it only when `owner.session` is this session's id or
+     `owner` is null. List one that another session holds, and leave it alone.
+   - Bring each up to date by the skill's rules, from what step 3 found. An open
+     PR or an unmerged branch means something is left. With an open ask, leave
+     the quest open and list the ask; never pass `--force`.
+   - If this session's commits reached the default branch, run
+     `quest landed <sha>` as the skill describes.
+   - Run `quest sync` last. It exits 0 even when it fails: only `Synced.` means
+     the updates reached the shared log.
+
+   Work that no quest covers needs no new one.
+5. **Verdict. Archive only when sure.** A wrong archive costs more than a
    needless "not yet", so any doubt means do not archive. Stop and report what
    is left in a short list if any of these hold: step 1 needed a decision from
    the user (a PR to open, a commit whose scope is unclear, a conflict); step 2
-   found live or unfinished work; step 3 has any item open or unclear. Name
-   the one thing that would clear each item.
+   found live or unfinished work; step 3 has any item open or unclear; step 4
+   found an open ask, a quest whose state is unclear, or an update that failed
+   or did not sync. A quest left open with its next step noted, or marked to
+   check, does not block by itself, but it does not clear an open item from
+   step 3 either. Name the one thing that would clear each item.
 
    For every PR this session opened or pushed to, list its unresolved review
    threads: `bash "${CLAUDE_PLUGIN_ROOT}/skills/pr-comments/scripts/unresolved-threads.sh" <pr-url>`.
@@ -60,8 +79,9 @@ the archive.
    something: failing CI, requested changes or unresolved review comments, or
    a pushed branch the PR does not yet carry. CI still running does not block;
    say so in the close-out.
-5. **Archive.** Otherwise send a two-line close-out (what shipped, with commit
-   SHAs or PR links; anything deliberately left), then call
+6. **Archive.** Otherwise send a two-line close-out (what shipped, with commit
+   SHAs or PR links; anything deliberately left, including quests still open or
+   to check), then call
    `mcp__ccd_session_mgmt__archive_session` with `session_id: "self"` and a
    short reason. Load it with ToolSearch first if it is deferred. The plugin's
    PreToolUse hook auto-allows that self-archive and leaves archiving any other
