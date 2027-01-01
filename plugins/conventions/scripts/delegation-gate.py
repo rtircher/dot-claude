@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse hook: deny bulk reads in a deep main-loop context.
 
-The context-watch hook (PostToolUse) is advisory; transcript analysis showed
-it changes respawn behavior but not delegation — deep sessions still do all
-their exploration inline. This hook enforces the Delegation convention: once
+The context-watch hook (PostToolUse) is advisory, and advice alone does not
+change delegation: deep sessions still do all their exploration inline. This hook enforces the Delegation convention: once
 the live context crosses the first context-watch band, bulk read/search calls
 in the MAIN LOOP are denied with instructions to dispatch a researcher
 subagent instead. A denied tool call redirects the model where injected
@@ -31,8 +30,8 @@ What is never gated:
     is one assistant message, however many parallel calls it batches —
     batching is encouraged, so it is never penalized)
 
-Above the last band the allowance drops to 1 round-trip: at that depth the
-advisory has already said to wrap up.
+Past the whole budget the allowance drops to 1 round-trip: every later
+turn already re-reads more than the budget allows for.
 
 All ambiguity fails open (allow): a wrongly denied read costs a confused
 turn, a wrongly allowed read costs a few thousand tokens.
@@ -52,7 +51,7 @@ Env overrides:
                              50% arm if the helper can't load — stricter, never
                              laxer)
   CONTEXT_WATCH_BANDS        shared with context-watch (the first band arms the
-                             gate, the last sets the harsh tier)
+                             gate)
 """
 import importlib.util
 import json
@@ -221,7 +220,7 @@ def main():
     if pct < arm_pct:
         return
     free = int(os.environ.get("DELEGATION_GATE_ROUNDTRIPS", "3"))
-    if pct >= bands[-1]:
+    if pct >= 100:
         free = 1
     if bulk_roundtrips < free:
         return
@@ -231,11 +230,9 @@ def main():
         f"({context:,} tokens) and this turn already made {bulk_roundtrips} bulk "
         "read/search round-trips inline. Do not retry this call as-is. Either "
         "(a) dispatch a researcher/Explore subagent (Agent tool, explicit "
-        "model:) briefed to return conclusions, not file dumps; (b) make the "
+        "model:) briefed to return conclusions, not file dumps; or (b) make the "
         f"read targeted — Read with offset+limit ≤{FREE_READ_LINES} lines or Grep "
-        "with head_limit — which stays allowed; or (c) if this session is "
-        "wrapping up, write the handover and "
-        "respawn instead. "
+        "with head_limit — which stays allowed. "
         "(conventions: Delegation)"
     )
     print(

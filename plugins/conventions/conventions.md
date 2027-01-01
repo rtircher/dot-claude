@@ -53,6 +53,12 @@ later turn re-reads. The main session's verbs are decompose, dispatch, judge,
 integrate, communicate; sustained implementation and broad reading happen in
 subagents.
 
+- **Ask design questions together, up front.** Collect the choices that change
+  what gets built and ask them in one message, each with your recommended answer,
+  before writing the spec. Never ask about process these conventions or a skill
+  already settle (how to execute a plan, its required reviews). A design-changing
+  question that only surfaces later is still asked, and go-aheads for pushes and
+  merges stay separate. This overrides any skill that says to ask one at a time.
 - **Delegation tripwire.** More than ~10 Edit/Write calls in the main loop, or a
   third edit-test cycle on the same problem, means the work should have been a
   dispatch: stop, package the remainder as a brief, and send it to a
@@ -85,9 +91,18 @@ subagents.
 - **At most 3 concurrent agents that mutate a worktree or run builds/tests**
   (they contend for memory and CPU); queue the rest. Read-only research and
   review agents may exceed that, up to about 6.
-- **Long sessions are a cost bug.** Keep working memory in a task list, not
-  the transcript. The `context-watch` hook says when to delegate or respawn;
-  prefer a handover at a natural boundary over mid-task compaction.
+- **Keep long sessions going.** Never stop, hand over, or respawn because the
+  context is large: auto-compaction handles that without waiting for the user.
+  Keep progress in the plan or task list, not only in the transcript. The
+  `context-watch` hook says when to shift bulk work to subagents.
+  `/dev:respawn` is for when the user asks.
+- **Design decisions go in their own file as they are made.** When a discussion
+  is heading for a spec or plan, keep `docs/superpowers/specs/<topic>-decisions.md`
+  (or the repo's own specs folder), and move it along if the work moves to a
+  worktree. After each user answer, before replying, record the decision, its
+  why, the options rejected, and what is still open; these edits do not count
+  toward the tripwire. Re-read it after a compaction and before writing the spec.
+  When a review changes a decision, update this file too; commit it with the spec.
 - **The `delegation-gate` hook denies bulk Read/Grep in a deep main loop.** A
   denial is not an error to retry: follow its message. Kill switch for a session
   that legitimately needs deep inline reading: `DELEGATION_GATE=off`.

@@ -57,22 +57,30 @@ class DeepMainLoop(unittest.TestCase):
     def tearDown(self):
         os.unlink(self.path)
 
-    def run_gate(self, tool_name="Read", tool_input=None, window="250000", **extra):
+    def run_gate(self, tool_name="Read", tool_input=None, window="250000", roundtrips=None, **extra):
         payload = {"tool_name": tool_name, "tool_input": tool_input or {"file_path": "f"},
                    "transcript_path": self.path, **extra}
         env = {k: v for k, v in os.environ.items() if not k.startswith(("DELEGATION_GATE", "CONTEXT_WATCH"))}
         env["CONTEXT_WATCH_WINDOW"] = window
+        if roundtrips:
+            env["DELEGATION_GATE_ROUNDTRIPS"] = roundtrips
         return subprocess.run([sys.executable, SCRIPT], input=json.dumps(payload),
                               capture_output=True, text=True, env=env, check=True).stdout
 
     def test_main_loop_is_denied(self):
-        self.assertIn('"deny"', self.run_gate())
+        out = self.run_gate()
+        self.assertIn('"deny"', out)
+        self.assertNotIn("respawn", out.lower())
 
     def test_arms_at_first_configured_band(self):
         with open(os.path.join(HERE, "..", "context-budget.json")) as f:
             first_band = min(json.load(f)["bands"])
         just_below = str(228_010 * 100 // (first_band - 1))  # (first_band - 2)% context
         self.assertEqual(self.run_gate(window=just_below), "")
+
+    def test_allowance_drops_only_past_the_whole_budget(self):
+        self.assertEqual(self.run_gate(window="250000", roundtrips="9"), "")  # 91%
+        self.assertIn('"deny"', self.run_gate(window="200000", roundtrips="9"))  # 114%
 
     def test_subagent_is_exempt(self):
         self.assertEqual(self.run_gate(agent_id="a919ff86", agent_type="dev:coder"), "")
