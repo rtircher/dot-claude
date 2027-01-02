@@ -59,6 +59,18 @@ subagents.
   already settle (how to execute a plan, its required reviews). A design-changing
   question that only surfaces later is still asked, and go-aheads for pushes and
   merges stay separate. This overrides any skill that says to ask one at a time.
+- **Approach brief before building, recap after.** Before building or fixing
+  anything non-trivial (someone would notice the behavior change, or there is
+  more than one reasonable way to do it), load `dev:approach-brief`, post its
+  brief, and wait for the user's approval. It complements brainstorming: settle
+  what to build there first, then post the brief before implementation. If that
+  produced a design doc, the brief is how you ask to approve it; the plan that
+  follows needs no second approval unless it changes the brief. A task handed
+  over from another session or a quest needs a brief too, unless it quotes the
+  one the user approved, so quote it in full when you hand work over. Post the
+  recap once the change is final, before calling it done or asking to push or
+  merge. Exempt: `autonomous-feature`, and fixes for review comments or CI on an
+  open PR.
 - **Delegation tripwire.** More than ~10 Edit/Write calls in the main loop, or a
   third edit-test cycle on the same problem, means the work should have been a
   dispatch: stop, package the remainder as a brief, and send it to a

@@ -17,8 +17,9 @@ The user has to be able to explain a change to a colleague without reading the
 code. The brief gives them that before the build; the recap keeps it true after.
 
 **Non-trivial** means the change alters behavior someone would notice, or there is
-more than one reasonable way to build it. Skip the brief for anything smaller, and
-inside `autonomous-feature`, which has its own checkpoints.
+more than one reasonable way to build it. Skip the brief for anything smaller, for
+fixes to review comments or CI on an open PR, and inside `autonomous-feature`,
+which has its own checkpoints.
 
 Specs and plans hold the detail for reviewers and implementers. When one needs the
 user's approval, ask with the brief and link the document: one approval covers
